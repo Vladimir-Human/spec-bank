@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/Vladimir-Human/spec-bank/security/advisories/new
+    about: Report WASM sandbox escapes, FFI UB, path containment bypasses, or UI Host/Origin/CSRF issues privately.
+  - name: Questions and Discussions
+    url: https://github.com/Vladimir-Human/spec-bank/discussions
+    about: Ask usage questions, share custom C99 slot patterns, or discuss design proposals before opening an issue.

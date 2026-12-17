@@ -1,0 +1,51 @@
+name: Feature Request
+description: Propose a new capability, CLI improvement, or ABI/SDK enhancement for spec-bank.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core Runtime / Verification Gates
+        - CLI / Workflow
+        - C-ABI / Python / Node SDK
+        - Custom Pilot Forge
+        - Mission Control UI
+        - Platform Support / Packaging
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What concrete workflow or engineering problem is not served today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the CLI interface, API, or verification behavior you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: ABI, security, and dependency impact
+      description: Does this change Slot ABI v1, C Embed ABI v1, fail-closed guarantees, or require new dependencies?
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Note any workarounds or alternative designs you already evaluated.
+    validations:
+      required: false

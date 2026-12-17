@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sb-token" content="__SPECBANK_TOKEN__">
+  <title>SpecBank — Mission Control</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="observatory-shell">
+    <!-- Top Telemetry Bar -->
+    <header class="topbar" role="banner">
+      <div class="brand-cluster">
+        <div class="brand-mark" aria-hidden="true">SB</div>
+        <div class="brand-text">
+          <h1 class="brand-title">SPECBANK</h1>
+          <span class="brand-subtitle">DUAL-BANK WASM OBSERVATORY</span>
+        </div>
+      </div>
+
+      <nav class="pilot-switch" data-testid="pilot-switch" aria-label="Pilot selector">
+        <button type="button" class="pilot-pill is-selected" data-testid="pilot-ru-price-normalizer" data-pilot="ru-price-normalizer" aria-current="true">
+          <span class="fleet-dot" data-status="UNINITIALIZED" aria-hidden="true"></span>
+          <span class="pill-code">P1</span>
+          <span class="pill-name">ru-price-normalizer</span>
+          <span class="pill-tele" data-testid="fleet-tele-ru-price-normalizer">g0</span>
+        </button>
+        <button type="button" class="pilot-pill" data-testid="pilot-ru-text-hygiene" data-pilot="ru-text-hygiene" aria-current="false">
+          <span class="fleet-dot" data-status="UNINITIALIZED" aria-hidden="true"></span>
+          <span class="pill-code">P2</span>
+          <span class="pill-name">ru-text-hygiene</span>
+          <span class="pill-tele" data-testid="fleet-tele-ru-text-hygiene">g0</span>
+        </button>
+        <button type="button" class="pilot-pill" data-testid="pilot-swm-frame-codec" data-pilot="swm-frame-codec" aria-current="false">
+          <span class="fleet-dot" data-status="UNINITIALIZED" aria-hidden="true"></span>
+          <span class="pill-code">P3</span>
+          <span class="pill-name">swm-frame-codec</span>
+          <span class="pill-tele" data-testid="fleet-tele-swm-frame-codec">g0</span>
+        </button>
+      </nav>
+
+      <div class="telemetry-badges">
+        <span class="badge badge-mono" data-testid="gen-badge">GEN 0</span>
+        <span class="badge badge-active" data-testid="active-badge">ACTIVE: —</span>
+        <span class="badge badge-status" data-testid="status-badge" data-status="UNINITIALIZED">UNINITIALIZED</span>
+        <span class="badge badge-witness" data-testid="badge-witness-isolated" title="Hidden witness vectors and seed are never staged">WITNESS ISOLATED</span>
+        <span class="badge badge-csp" data-testid="badge-csp" title="Strict zero-inline Content Security Policy on loopback 127.0.0.1">CSP STRICT · 127.0.0.1</span>
+      </div>
+    </header>
+
+    <!-- Status Banner for Live Operator Feedback -->
+    <div class="op-banner is-hidden" id="op-banner" role="status" aria-live="polite">
+      <span class="op-banner-tag" id="op-banner-tag">INFO</span>
+      <span class="op-banner-msg" id="op-banner-msg"></span>
+    </div>
+
+    <main class="deck-grid">
+      <!-- Row 1: Twin Bank Cards (Bank A / Bank B) -->
+      <section class="banks-section" aria-label="Dual-Bank Slots">
+        <article class="bank-card" data-testid="card-bank-a" data-bank="A" data-role="empty">
+          <div class="bank-card-header">
+            <div class="bank-title-row">
+              <span class="bank-slot-tag">BANK A</span>
+              <span class="bank-role-pill" data-testid="role-pill">EMPTY</span>
+            </div>
+            <div class="bank-meta-pills">
+              <span class="meta-chip" data-testid="gen-installed">gen —</span>
+              <span class="meta-chip" data-testid="origin-chip">origin —</span>
+            </div>
+          </div>
+
+          <div class="bank-telemetry-grid">
+            <div class="tele-field tele-field-wide">
+              <span class="tele-label">WASM SHA-256</span>
+              <code class="tele-value mono" data-testid="sha" data-sha256="" title="Not installed">—</code>
+            </div>
+            <div class="tele-field">
+              <span class="tele-label">CRC32</span>
+              <code class="tele-value mono" data-testid="crc32">—</code>
+            </div>
+            <div class="tele-field">
+              <span class="tele-label">ARTIFACT / MEM</span>
+              <code class="tele-value mono" data-testid="wasm-bytes">—</code>
+            </div>
+          </div>
+
+          <div class="fuel-row">
+            <div class="fuel-label-row">
+              <span class="tele-label">FUEL ENVELOPE</span>
+              <span class="mono fuel-readout" data-testid="fuel-text">0 / 0</span>
+            </div>
+            <progress class="fuel-gauge" data-testid="fuel-gauge" value="0" max="100" aria-label="Bank A fuel envelope"></progress>
+          </div>
+
+          <div class="gates-strip" aria-label="Bank A verification gates">
+            <span class="gate-pill" data-gate="g0" data-status="pending" aria-label="G0 AUDIT: PENDING" title="G0 AUDIT: PENDING">G0 AUDIT ·</span>
+            <span class="gate-pill" data-gate="g1" data-status="pending" aria-label="G1 GOLDEN: PENDING" title="G1 GOLDEN: PENDING">G1 GOLDEN ·</span>
+            <span class="gate-pill" data-gate="g2" data-status="pending" aria-label="G2 STATE: PENDING" title="G2 STATE: PENDING">G2 STATE ·</span>
+            <span class="gate-pill" data-gate="g3" data-status="pending" aria-label="G3 ORACLE: PENDING" title="G3 ORACLE: PENDING">G3 ORACLE ·</span>
+            <span class="gate-pill" data-gate="g4" data-status="pending" aria-label="G4 CANARY: PENDING" title="G4 CANARY: PENDING">G4 CANARY ·</span>
+          </div>
+        </article>
+
+        <article class="bank-card" data-testid="card-bank-b" data-bank="B" data-role="empty">
+          <div class="bank-card-header">
+            <div class="bank-title-row">
+              <span class="bank-slot-tag">BANK B</span>
+              <span class="bank-role-pill" data-testid="role-pill">EMPTY</span>
+            </div>
+            <div class="bank-meta-pills">
+              <span class="meta-chip" data-testid="gen-installed">gen —</span>
+              <span class="meta-chip" data-testid="origin-chip">origin —</span>
+            </div>
+          </div>
+
+          <div class="bank-telemetry-grid">
+            <div class="tele-field tele-field-wide">
+              <span class="tele-label">WASM SHA-256</span>
+              <code class="tele-value mono" data-testid="sha" data-sha256="" title="Not installed">—</code>
+            </div>
+            <div class="tele-field">
+              <span class="tele-label">CRC32</span>
+              <code class="tele-value mono" data-testid="crc32">—</code>
+            </div>
+            <div class="tele-field">
+              <span class="tele-label">ARTIFACT / MEM</span>
+              <code class="tele-value mono" data-testid="wasm-bytes">—</code>
+            </div>
+          </div>
+
+          <div class="fuel-row">
+            <div class="fuel-label-row">
+              <span class="tele-label">FUEL ENVELOPE</span>
+              <span class="mono fuel-readout" data-testid="fuel-text">0 / 0</span>
+            </div>
+            <progress class="fuel-gauge" data-testid="fuel-gauge" value="0" max="100" aria-label="Bank B fuel envelope"></progress>
+          </div>
+
+          <div class="gates-strip" aria-label="Bank B verification gates">
+            <span class="gate-pill" data-gate="g0" data-status="pending" aria-label="G0 AUDIT: PENDING" title="G0 AUDIT: PENDING">G0 AUDIT ·</span>
+            <span class="gate-pill" data-gate="g1" data-status="pending" aria-label="G1 GOLDEN: PENDING" title="G1 GOLDEN: PENDING">G1 GOLDEN ·</span>
+            <span class="gate-pill" data-gate="g2" data-status="pending" aria-label="G2 STATE: PENDING" title="G2 STATE: PENDING">G2 STATE ·</span>
+            <span class="gate-pill" data-gate="g3" data-status="pending" aria-label="G3 ORACLE: PENDING" title="G3 ORACLE: PENDING">G3 ORACLE ·</span>
+            <span class="gate-pill" data-gate="g4" data-status="pending" aria-label="G4 CANARY: PENDING" title="G4 CANARY: PENDING">G4 CANARY ·</span>
+          </div>
+        </article>
+      </section>
+
+      <!-- Row 1b: Collapsible A-vs-B Bank Diff Drawer (Read-Only, Bank A Left -> Bank B Right) -->
+      <div class="panel diff-panel-shell">
+        <div class="diff-header-actions">
+          <button type="button" class="sb-btn sb-btn-sm" data-testid="btn-diff-refresh" id="btn-diff-refresh">Refresh Diff</button>
+        </div>
+        <details class="diff-panel" data-testid="diff-panel" id="diff-panel">
+          <summary class="diff-summary" data-testid="diff-summary">
+            <span class="diff-summary-left">
+              <span class="diff-chevron" aria-hidden="true">&#9654;</span>
+              <span class="panel-title">BANK A vs BANK B DIFF</span>
+              <span class="mono muted diff-summary-meta" data-testid="diff-summary-meta" id="diff-summary-meta">A (left) &rarr; B (right) · expand to inspect</span>
+            </span>
+          </summary>
+          <div class="diff-body" data-testid="diff-body" id="diff-body">
+            <p class="empty-state">Expand to load the read-only Bank A (left) vs Bank B (right) C99 source diff and cached public-golden fuel delta.</p>
+          </div>
+        </details>
+      </div>
+
+      <!-- Row 2: Action Command Deck -->
+      <section class="panel command-deck" aria-label="Command Console">
+        <div class="panel-header">
+          <h2 class="panel-title">COMMAND DECK</h2>
+          <div class="deck-meta">
+            <span class="mono muted" id="spec-sha-readout">spec —</span>
+            <span class="mono muted" id="attempts-readout">attempts 0/3</span>
+            <span class="mono muted" id="promoted-readout">promoted 0</span>
+            <div class="export-actions">
+              <button type="button" class="sb-btn sb-btn-sm sb-btn-cyan" data-testid="btn-export-json" data-busy="false">Export JSON</button>
+              <button type="button" class="sb-btn sb-btn-sm sb-btn-violet" data-testid="btn-export-md" data-busy="false">Export MD</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="command-groups">
+          <div class="cmd-group">
+            <span class="cmd-group-label">OWNER · LIFECYCLE</span>
+            <div class="cmd-row">
+              <select class="sb-select" id="select-init-from" data-testid="select-init-from" aria-label="Init seed">
+                <option value="faulty" selected>faulty (Bank A demo)</option>
+                <option value="good">good (verified slot)</option>
+              </select>
+              <button type="button" class="sb-btn sb-btn-primary" data-testid="btn-init" data-busy="false">Init</button>
+              <button type="button" class="sb-btn sb-btn-danger" data-testid="btn-fault" data-busy="false">Inject Fault</button>
+              <button type="button" class="sb-btn sb-btn-warn" data-testid="btn-rollback" data-busy="false">Rollback</button>
+            </div>
+          </div>
+
+          <div class="cmd-group">
+            <span class="cmd-group-label">ADVERSARIAL PROBE</span>
+            <div class="cmd-row">
+              <select class="sb-select" id="select-attack" data-testid="select-attack" aria-label="Attack fixture">
+                <option value="import">import (G0 forbidden import)</option>
+                <option value="start">start (G0 start section)</option>
+                <option value="pages17">pages17 (G0 memory &gt;16 pages)</option>
+                <option value="table_elem">table_elem (G0 table/elem)</option>
+                <option value="exported_mut_global">exported_mut_global (G0 global)</option>
+                <option value="extra_export">extra_export (G0 export mismatch)</option>
+                <option value="float_op">float_op (G0 float forbidden)</option>
+                <option value="mem_grow">mem_grow (G0 opcode forbidden)</option>
+                <option value="recursion">recursion (G0 call cycle)</option>
+                <option value="custom_section">custom_section (G0 custom section)</option>
+                <option value="loop">loop (G2 fuel exhaustion)</option>
+                <option value="oob">oob (G2 memory OOB trap)</option>
+                <option value="div0">div0 (G2 int div-by-zero)</option>
+                <option value="state_leak">state_leak (G2 W != F stateful)</option>
+                <option value="include">include (CC forbidden #include)</option>
+                <option value="embed">embed (CC forbidden #embed)</option>
+                <option value="incbin">incbin (CC inline asm .incbin)</option>
+                <option value="trigraph">trigraph (CC ??= trigraph)</option>
+                <option value="digraph">digraph (CC %: digraph)</option>
+                <option value="splice">splice (CC line splice)</option>
+                <option value="macro_include">macro_include (CC macro include)</option>
+                <option value="paste_asm">paste_asm (CC ## token paste asm)</option>
+                <option value="paste_pragma">paste_pragma (CC ## paste pragma)</option>
+                <option value="comment_embed">comment_embed (CC comment #embed)</option>
+                <option value="file_macro">file_macro (CC __FILE__ leak)</option>
+              </select>
+              <button type="button" class="sb-btn sb-btn-danger" data-testid="btn-attack" data-busy="false">Run Attack</button>
+            </div>
+          </div>
+
+          <div class="cmd-group">
+            <span class="cmd-group-label">DOCTOR · HEAL PIPELINE</span>
+            <div class="cmd-row">
+              <button type="button" class="sb-btn sb-btn-amber" data-testid="btn-stage" data-busy="false">Stage Pack</button>
+              <select class="sb-select" id="select-heal-source" data-testid="select-heal-source" aria-label="Heal source">
+                <option value="reference_fix" selected>Local DOCTOR stand-in (slot.c)</option>
+                <option value="dot_reply">Paste candidate reply (Markdown)</option>
+                <option value="dot_inbox">Dot Inbox (local dir)</option>
+              </select>
+              <button type="button" class="sb-btn sb-btn-emerald" data-testid="btn-heal" data-busy="false">Heal Standby</button>
+            </div>
+          </div>
+
+          <div class="cmd-group">
+            <span class="cmd-group-label">WITNESS &amp; BENCHMARK</span>
+            <div class="cmd-row">
+              <button type="button" class="sb-btn sb-btn-violet" data-testid="btn-witness" data-busy="false">Run Witness</button>
+              <button type="button" class="sb-btn sb-btn-cyan" data-testid="btn-bench" data-busy="false">Run ABBA Bench</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dot-reply-box is-hidden" id="dot-reply-box">
+          <label class="tele-label" for="heal-dot-reply">DOT REPLY MARKDOWN (MUST END WITH &lt;!-- END_OF_REPORT --&gt;)</label>
+          <textarea class="sb-textarea mono" id="heal-dot-reply" data-testid="heal-dot-reply" rows="5" placeholder="Paste full Dot reply markdown including binding JSON, SPECBANK_CANDIDATE block, and END_OF_REPORT sentinel..."></textarea>
+        </div>
+
+        <div class="dot-inbox-panel" data-testid="dot-inbox-panel" id="dot-inbox-panel">
+          <div class="dot-inbox-header">
+            <span class="cmd-group-label">DOT INBOX · CLOSED-LOOP REPLIES</span>
+            <div class="dot-inbox-controls">
+              <span class="mono muted" data-testid="dot-inbox-status" id="dot-inbox-status">CHECKING…</span>
+              <button type="button" class="sb-btn sb-btn-sm" data-testid="btn-inbox-refresh" id="btn-inbox-refresh">Refresh Inbox</button>
+            </div>
+          </div>
+          <div class="dot-inbox-list" data-testid="dot-inbox-list" id="dot-inbox-list">
+            <span class="empty-state">Checking local Dot inbox status…</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Row 3: Two-Column Workspace — Live Eval Workbench + Rejection Receipt Drawer -->
+      <section class="workspace-split">
+        <article class="panel eval-panel" aria-label="Live Eval Workbench">
+          <div class="panel-header">
+            <h2 class="panel-title">LIVE EVAL WORKBENCH</h2>
+            <div class="eval-controls-inline">
+              <label class="compare-toggle" for="toggle-compare">
+                <input type="checkbox" id="toggle-compare" data-testid="toggle-compare">
+                <span>Compare A vs B</span>
+              </label>
+              <label class="sr-only" for="eval-mode">Input encoding</label>
+              <select class="sb-select sb-select-sm" id="eval-mode" data-testid="eval-mode">
+                <option value="utf8" selected>UTF-8</option>
+                <option value="hex">HEX</option>
+              </select>
+              <button type="button" class="sb-btn sb-btn-emerald sb-btn-sm" data-testid="btn-eval" data-busy="false">Evaluate</button>
+            </div>
+          </div>
+
+          <div class="preset-strip" data-testid="preset-chips" id="preset-chips"></div>
+
+          <div class="eval-input-wrap">
+            <label class="sr-only" for="eval-input">Evaluation payload</label>
+            <textarea class="sb-textarea mono" id="eval-input" data-testid="eval-input" rows="3" placeholder="Enter pilot input (UTF-8 or hex)..."></textarea>
+          </div>
+
+          <div class="eval-output-box" data-testid="eval-output" id="eval-output">
+            <p class="empty-state">Run an evaluation against the active bank to inspect decoded output, fuel usage, latency, and sample generation.</p>
+          </div>
+        </article>
+
+        <article class="panel receipt-panel-card" aria-label="Verification & Rejection Receipt">
+          <div class="panel-header">
+            <h2 class="panel-title">RECEIPT &amp; FIREWALL DRAWER</h2>
+            <span class="mono muted" id="receipt-subtitle">NO RECEIPT YET</span>
+          </div>
+          <div class="receipt-body" data-testid="receipt-panel" id="receipt-panel">
+            <p class="empty-state">Attack rejections, gate failures, witness receipts, and staged pack firewall reports appear here.</p>
+          </div>
+        </article>
+      </section>
+
+      <!-- Row 4: Two-Column Telemetry — Role-Filtered Ledger Timeline + ABBA Benchmark -->
+      <section class="telemetry-split">
+        <article class="panel timeline-panel" aria-label="Hash-Chained Ledger Timeline">
+          <div class="panel-header">
+            <h2 class="panel-title">LEDGER TIMELINE</h2>
+            <div class="filter-bar" role="group" aria-label="Actor role filters">
+              <button type="button" class="filter-chip is-selected" data-testid="filter-ALL" data-filter="ALL" aria-pressed="true">ALL</button>
+              <button type="button" class="filter-chip" data-testid="filter-OWNER" data-filter="OWNER" aria-pressed="false">OWNER</button>
+              <button type="button" class="filter-chip" data-testid="filter-DOCTOR" data-filter="DOCTOR" aria-pressed="false">DOCTOR</button>
+              <button type="button" class="filter-chip" data-testid="filter-WITNESS" data-filter="WITNESS" aria-pressed="false">WITNESS</button>
+              <button type="button" class="filter-chip" data-testid="filter-HOST" data-filter="HOST" aria-pressed="false">HOST</button>
+            </div>
+          </div>
+          <ol class="timeline-list" data-testid="timeline-list" id="timeline-list" tabindex="0" aria-label="Ledger timeline entries">
+            <li class="empty-state">Ledger is empty. Initialize a pilot to start the hash-chained audit trail.</li>
+          </ol>
+        </article>
+
+        <article class="panel bench-panel-card" aria-label="ABBA Throughput Benchmark">
+          <div class="panel-header">
+            <h2 class="panel-title">ABBA / BAAB BENCHMARK</h2>
+            <span class="mono muted" id="bench-subtitle">IDLE</span>
+          </div>
+          <div class="bench-body" data-testid="bench-panel" id="bench-panel">
+            <p class="empty-state">Run ABBA Bench to verify SHA-256 output parity across Core WASM (F/W), Native Rust, Python, and Node.js before measuring throughput and A/A noise floor.</p>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{"id": "W-HYG-001", "encoding": "utf8", "in": "Тест 🚀🔥 код", "repeat": null, "expect_ret": 56}
+{"id": "W-HYG-002", "encoding": "hex", "in": "f09f9a", "repeat": null, "expect_ret": -4}
+{"id": "W-HYG-003", "encoding": "hex", "in": "80", "repeat": null, "expect_ret": -4}
+{"id": "W-HYG-004", "encoding": "hex", "in": "c0af", "repeat": null, "expect_ret": -4}
+{"id": "W-HYG-005", "encoding": "hex", "in": "eda080", "repeat": null, "expect_ret": -4}
+{"id": "W-HYG-006", "encoding": "hex", "in": "f4908080", "repeat": null, "expect_ret": -4}
+{"id": "W-HYG-007", "encoding": "utf8", "in": "Новый iPhone 16 Pro и RTX 5090 работают с OpenAI и WASM.", "repeat": null, "expect_ret": 104}
+{"id": "W-HYG-008", "encoding": "utf8", "in": "р​а⠀бoта ёжa", "repeat": null, "expect_ret": 49}
+{"id": "W-HYG-009", "encoding": "repeat", "in": "f09f9a", "repeat": {"pattern_hex": "e2808be2a080", "count": 10922}, "expect_ret": -4}
+{"id": "W-HYG-010", "encoding": "utf8", "in": "Сaнкт­Пeтербург — «окно»…", "repeat": null, "expect_ret": 78}

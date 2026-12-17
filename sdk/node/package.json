@@ -1,0 +1,20 @@
+{
+  "name": "@vladimir-human/specbank",
+  "version": "0.2.0",
+  "description": "Zero-dependency Node.js ESM SDK (SBX1 binary stdio IPC) for SpecBank dual-bank WebAssembly slots",
+  "type": "module",
+  "exports": "./specbank.mjs",
+  "main": "./specbank.mjs",
+  "license": "MIT",
+  "dependencies": {},
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Vladimir-Human/spec-bank.git"
+  },
+  "files": [
+    "specbank.mjs"
+  ]
+}

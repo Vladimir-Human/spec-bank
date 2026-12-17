@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<requirements project="specbank" evidence="SpecBank v0.2.0 architecture, ABI, and threat-model contracts (.grace/verification/index.xml); current-code evidence in .grace/evidence/latest.json, .grace/evidence/evidence.json, and .grace/evidence/runtime.log">
+  <requirement id="R-ABI" status="accepted" source="SpecBank ABI v1 contract (include/slot_abi.h, docs/architecture.md)">
+    <says>Core WASM ABI v1 exports exactly 9 symbols, keeps slot-owned IN/OUT buffers above the 32 KiB stack, enforces host bounds, OUT-tail 0xA5 canary, IN immutability, and raw invalid-length probes returning -100.</says>
+    <invariant id="R-ABI.exports9" owner="M-ABI M-AUDIT" proof="test">Every valid slot exports exactly memory plus the 8 functions slot_abi_version, slot_cap_flags, slot_in_ptr, slot_in_cap, slot_out_ptr, slot_out_cap, slot_reset, slot_eval with exact i32 signatures.</invariant>
+    <invariant id="R-ABI.buffers-above-sp" owner="M-ABI M-EXEC M-AUDIT" proof="test">G0b geometry probe confirms version=1, caps=3, in_cap=131072, out_cap=262144, both pointers 16-byte aligned, at or above sp_init (32768), non-overlapping, and ending within 1 MiB.</invariant>
+    <invariant id="R-ABI.host-bounds" owner="M-EXEC" proof="test">Inputs larger than in_cap return HostReject(ERR_INPUT_TOO_LARGE) without calling the slot, and a return value above out_cap produces AbiViolation.</invariant>
+    <invariant id="R-ABI.out-tail-canary" owner="M-EXEC" proof="test">With canary enabled, OUT is prefilled with 0xA5 and any byte written at index &gt;= ret triggers AbiViolation("out_tail").</invariant>
+    <invariant id="R-ABI.in-immutable" owner="M-EXEC" proof="test">Any slot write into IN during slot_eval is detected after return and rejected as AbiViolation("in_mutated").</invariant>
+    <invariant id="R-ABI.probe-minus100" owner="M-EXEC M-ORACLE" proof="test">Raw ABI probes slot_eval(-1), slot_eval(131073), and slot_eval(i32::MIN) all return -100 without trapping.</invariant>
+  </requirement>
+
+  <requirement id="R-PURE" status="accepted" source="SpecBank Gate 0 purity contract (src/audit.rs, docs/threat-model.md)">
+    <says>Gate 0 enforces pure, deterministic, bounded WebAssembly: zero imports, no start section, fixed 16-page memory, no memory.grow, no floats, no indirect calls, exactly one mutable stack-pointer global, no recursion, size caps, and data above sp_init.</says>
+    <invariant id="R-PURE.no-imports" owner="M-AUDIT" proof="test">Any WebAssembly import is rejected with ERR_WASM_IMPORT_FORBIDDEN.</invariant>
+    <invariant id="R-PURE.no-start" owner="M-AUDIT" proof="test">Any start section is rejected with ERR_WASM_START_SECTION_FORBIDDEN.</invariant>
+    <invariant id="R-PURE.mem-16-fixed" owner="M-AUDIT" proof="test">Memory section must define exactly one non-shared 32-bit memory with min=max=16 pages, else ERR_WASM_MEMORY_LIMIT.</invariant>
+    <invariant id="R-PURE.no-grow" owner="M-AUDIT" proof="test">memory.grow and every opcode outside the strict Gate 0 integer/bulk-copy allowlist are rejected with ERR_WASM_OPCODE_FORBIDDEN.</invariant>
+    <invariant id="R-PURE.no-float" owner="M-AUDIT M-EXEC" proof="test">Any f32/f64 value type or float opcode is rejected with ERR_WASM_FLOAT_FORBIDDEN.</invariant>
+    <invariant id="R-PURE.no-indirect" owner="M-AUDIT" proof="test">call_indirect, element segments, exported tables, non-funcref tables, or more than one empty funcref table are rejected with ERR_WASM_OPCODE_FORBIDDEN or ERR_WASM_TABLE_FORBIDDEN.</invariant>
+    <invariant id="R-PURE.one-mut-global" owner="M-AUDIT" proof="test">Exactly one unexported mutable i32 global initialized to i32.const 32768 is permitted; any other global fails with ERR_WASM_GLOBAL_FORBIDDEN.</invariant>
+    <invariant id="R-PURE.no-recursion" owner="M-AUDIT" proof="test">Any direct or mutual cycle in the WebAssembly call graph is rejected with ERR_WASM_RECURSION.</invariant>
+    <invariant id="R-PURE.size-limits" owner="M-AUDIT" proof="test">Modules above 131072 B, function bodies above 65536 B, over 2000 functions, over 50000 locals per function, or any custom section fail with ERR_WASM_TOO_LARGE.</invariant>
+    <invariant id="R-PURE.data-above-sp" owner="M-AUDIT" proof="test">Passive data, non-const offsets, offsets below sp_init (32768), ends past 1 MiB, or total data above 65536 B fail with ERR_WASM_DATA_LAYOUT.</invariant>
+  </requirement>
+
+  <requirement id="R-BUILD" status="accepted" source="SpecBank deterministic build contract (src/compiler.rs, docs/architecture.md)">
+    <says>Untrusted C99 slots compile only through the frozen LLVM clang &gt;= 20 flag vector with pinned WebAssembly features and must produce byte-identical SHA-256 across two isolated builds.</says>
+    <invariant id="R-BUILD.fixed-argv" owner="M-COMPILER" proof="test">clang_args constructs the exact frozen clang flag vector with --no-default-config, -std=c99, -ffreestanding, -nostdinc, -nostdlib, -Wvla, -Werror, explicit 8 exports, and no shell or user flags.</invariant>
+    <invariant id="R-BUILD.repro-hash" owner="M-COMPILER" proof="test">Compiling the same C source twice in two fresh isolated temp directories produces identical wasm SHA-256 hashes, else ERR_NON_REPRODUCIBLE.</invariant>
+    <invariant id="R-BUILD.pinned-features" owner="M-COMPILER M-AUDIT" proof="test">Compilation pins -mcpu=mvp -mbulk-memory -mbulk-memory-opt -msign-ext -mmutable-globals and produces modules accepted by Gate 0 SB_FEATURES.</invariant>
+  </requirement>
+
+  <requirement id="R-SEC-CC" status="accepted" source="SpecBank compiler hardening contract (src/compiler.rs, docs/threat-model.md)">
+    <says>Pre-compile C99 phase 1-3 lint, preprocessor -E rescan, env_clear isolation, exact deps.d verification, stderr redaction, and 30 s compile timeout neutralize hostile C sources before any wasm is produced.</says>
+    <invariant id="R-SEC-CC.lint-include" owner="M-COMPILER" proof="test">Any #include other than exactly one byte-equal #include "slot_abi.h" line is rejected with ERR_FORBIDDEN_INCLUDE.</invariant>
+    <invariant id="R-SEC-CC.lint-embed" owner="M-COMPILER" proof="test">#embed, #pragma, #line, #include_next, #import, #error, #warning, or missing/duplicate SLOT_DEFINE() fail with ERR_FORBIDDEN_DIRECTIVE.</invariant>
+    <invariant id="R-SEC-CC.lint-asm-incbin" owner="M-COMPILER" proof="test">asm, __asm, __asm__, _Pragma, __attribute__, __declspec, __has_include, __has_embed, import_module, import_name, thread-local, __builtin_* intrinsics, and C23/GNU double-bracket attributes [[...]] fail with ERR_FORBIDDEN_TOKEN.</invariant>
+    <invariant id="R-SEC-CC.lint-trigraph-digraph-splice" owner="M-COMPILER" proof="test">Trigraphs (??), digraphs (%:), and backslash-newline splices are rejected with ERR_FORBIDDEN_TOKEN.</invariant>
+    <invariant id="R-SEC-CC.lint-macro-include" owner="M-COMPILER" proof="test">Macro-expanded #include directives are rejected with ERR_FORBIDDEN_INCLUDE.</invariant>
+    <invariant id="R-SEC-CC.lint-paste" owner="M-COMPILER" proof="test">Token-pasting operator ## anywhere in slot.c (such as paste_asm.c and paste_pragma.c) fails lint with ERR_FORBIDDEN_TOKEN.</invariant>
+    <invariant id="R-SEC-CC.lint-comment-directive" owner="M-COMPILER" proof="test">Directives hidden behind comments (such as /**/ # /* x */ embed) are caught by phase 1-3 lexing and rejected with ERR_FORBIDDEN_DIRECTIVE.</invariant>
+    <invariant id="R-SEC-CC.lint-file-macros" owner="M-COMPILER" proof="test">__FILE__, __FILE_NAME__, __BASE_FILE__, __DATE__, __TIME__, __TIMESTAMP__, __COUNTER__, and __INCLUDE_LEVEL__ fail with ERR_FORBIDDEN_TOKEN.</invariant>
+    <invariant id="R-SEC-CC.pp-rescan" owner="M-COMPILER" proof="test">Defense-in-depth clang -E rescan independently rejects pasted asm/pragma tokens when ## lint is disabled via lint_with.</invariant>
+    <invariant id="R-SEC-CC.env-clear" owner="M-COMPILER" proof="test">Parent environment variables such as CCC_OVERRIDE_OPTIONS are cleared before spawning clang and have zero effect on builds.</invariant>
+    <invariant id="R-SEC-CC.deps-exact" owner="M-COMPILER" proof="test">deps.d dependency set must contain exactly slot.c and slot_abi.h, else ERR_DEPS_MISMATCH.</invariant>
+    <invariant id="R-SEC-CC.stderr-redacted" owner="M-COMPILER" proof="test">compiler::redact replaces temp and user home paths (including quoted spaced profiles) with &lt;TMP&gt;/&lt;HOME&gt;, scrubs secret patterns including hyphenated sk- tokens, and caps output to at most 40 lines.</invariant>
+    <invariant id="R-SEC-CC.timeout" owner="M-COMPILER M-FSX" proof="test">Compile subprocesses exceeding the wall timeout are terminated with full process-tree reaping (Windows Job Object / Unix process group) and classified as ERR_COMPILE_TIMEOUT.</invariant>
+  </requirement>
+
+  <requirement id="R-SEC-G0" status="accepted" source="SpecBank Gate 0 runtime contract (src/exec.rs, src/audit.rs)">
+    <says>Gate 0 validates the exact byte buffer passed to wasmtime without deserialization, sharing the strict feature mask, deriving capabilities itself, and bounding StoreLimits.</says>
+    <invariant id="R-SEC-G0.same-buffer" owner="M-EXEC M-AUDIT" proof="test">Slot::load verifies optional expected SHA-256, runs audit::audit, and calls Module::new on the exact same in-memory byte slice.</invariant>
+    <invariant id="R-SEC-G0.no-deserialize" owner="M-EXEC" proof="test">Execution never calls Module::deserialize* or Module::from_file and compiles fresh modules from audited bytes only.</invariant>
+    <invariant id="R-SEC-G0.features-shared" owner="M-AUDIT M-EXEC" proof="test">wasmparser Validator SB_FEATURES (0x800000005) and wasmtime Config disable floats, SIMD, threads, exceptions, GC, and reference types consistently.</invariant>
+    <invariant id="R-SEC-G0.caps-derived" owner="M-AUDIT" proof="test">Gate 0 derives caps_derived independently from structural purity checks instead of trusting slot_cap_flags.</invariant>
+    <invariant id="R-SEC-G0.store-limits" owner="M-EXEC" proof="test">StoreLimits constrains memory to 1 MiB, 1 memory, 1 table, 1 table element, 1 instance, and trap_on_grow_failure(false).</invariant>
+  </requirement>
+
+  <requirement id="R-SEC-ROLES" status="accepted" source="SpecBank role-isolation contract (src/doctor.rs, src/bank.rs, docs/threat-model.md)">
+    <says>Strict separation between DOCTOR, OWNER, and WITNESS: DOCTOR emits one C file with binding CAS, 3-attempt cap, cycle/quarantine enforcement, fail-closed scrubbing, witness firewall, and owner-only promotion.</says>
+    <invariant id="R-SEC-ROLES.doctor-one-file" owner="M-DOCTOR" proof="test">parse_dot_reply extracts only the single C candidate between SPECBANK_CANDIDATE_BEGIN/END markers plus echoed binding and END_OF_REPORT sentinel, handling UNSAT/SPEC_CONFLICT without consuming an attempt.</invariant>
+    <invariant id="R-SEC-ROLES.binding-cas" owner="M-DOCTOR M-BANK" proof="test">Heal checks (spec_sha256, base_gen, base_wasm_sha256, attempt) under lock against current head and rejects stale incidents with ERR_STALE_INCIDENT (exit 5).</invariant>
+    <invariant id="R-SEC-ROLES.attempts-3" owner="M-DOCTOR M-BANK" proof="test">At most 3 G1-reaching heal attempts are allowed per base gen (pre/G0 rejections do not consume attempts); further attempts fail with ERR_ATTEMPTS_EXHAUSTED (exit 5).</invariant>
+    <invariant id="R-SEC-ROLES.cycle-quarantine" owner="M-DOCTOR M-BANK" proof="test">Resubmitting a wasm SHA already tried at the current gen fails with ERR_CONVERGENCE_CYCLE; submitting a SHA quarantined under the same spec_sha fails with ERR_QUARANTINED.</invariant>
+    <invariant id="R-SEC-ROLES.hidden-never-staged" owner="M-DOCTOR M-WITNESS" proof="test">stage uses an explicit file allowlist and runs the witness firewall over all hidden vectors (hex, raw &gt;=8 B, serde-escaped UTF-8, sha256), failing closed with ERR_WITNESS_LEAK on any leak.</invariant>
+    <invariant id="R-SEC-ROLES.witness-summary-only" owner="M-DOCTOR M-WITNESS" proof="test">Witness feedback staged for DOCTOR exposes only the single promoted counterexample plus aggregate {failed_count, class} and never raw unpromoted hidden inputs.</invariant>
+    <invariant id="R-SEC-ROLES.scrub-fail-closed" owner="M-DOCTOR" proof="test">Scrubber rewrites user home paths to &lt;HOME&gt; and fails closed with ERR_SECRET_LEAK (exit 3) if any API key, JWT, PEM key, /Users/, /home/, .env, .codex, auth.json, or witness_hidden remains.</invariant>
+    <invariant id="R-SEC-ROLES.owner-only-promotes" owner="M-BANK M-DOCTOR" proof="test">Only the OWNER host writes state/ and promotes candidates after full G0-G3 verification; --retry-from only accepts canonical paths under state/&lt;p&gt;/receipts/ re-serialized as receipt.v1.</invariant>
+  </requirement>
+
+  <requirement id="R-SEC-LEDGER" status="accepted" source="SpecBank ledger integrity contract (src/ledger.rs, src/bank.rs)">
+    <says>Authoritative hash-chained ledger, strict monotonic gen progression, content-addressed banks, and re-hashing before every bank load.</says>
+    <invariant id="R-SEC-LEDGER.hash-chain" owner="M-LEDGER" proof="test">Every ledger line sets prev to the SHA-256 of the prior line bytes without newline (64 zeros for line 1) and read_verified rejects any tampered link with ERR_LEDGER_INTEGRITY.</invariant>
+    <invariant id="R-SEC-LEDGER.gen-strict" owner="M-LEDGER M-BANK" proof="test">Active-changing events (init, swap, rollback, fault_inject) strictly increment gen by 1; non-active events retain current gen.</invariant>
+    <invariant id="R-SEC-LEDGER.content-addressed" owner="M-BANK" proof="test">Compiled slots and sources are stored immutably under state/&lt;p&gt;/banks/&lt;sha256&gt;.wasm and sources/&lt;sha256&gt;.c.</invariant>
+    <invariant id="R-SEC-LEDGER.rehash-before-load" owner="M-BANK M-EXEC" proof="test">Bank::load re-hashes active and standby bank files against head before instantiation and rejects any mismatch with ERR_BANK_HASH_MISMATCH.</invariant>
+  </requirement>
+
+  <requirement id="R-SEC-FS" status="accepted" source="SpecBank cross-platform filesystem hardening contract (src/fsx.rs)">
+    <says>Cross-platform filesystem discipline (Windows, Linux, macOS): reject reparse points and symlinks (allowing macOS root firmlinks), validate host-generated names, write atomically with transient retry and OS CSPRNG nonces, and lock pilots exclusively.</says>
+    <invariant id="R-SEC-FS.no-reparse" owner="M-FSX" proof="test">check_no_reparse walks path components and fails closed with ERR_REPARSE_POINT (exit 3) on Windows reparse points or Unix symlinks (safely allowing macOS system firmlinks /var, /tmp, /etc).</invariant>
+    <invariant id="R-SEC-FS.host-names" owner="M-FSX" proof="test">valid_name rejects colons, path separators, trailing dots/spaces, and Windows reserved device names (CON, NUL, COM1-9, LPT1-9, etc.).</invariant>
+    <invariant id="R-SEC-FS.atomic-write" owner="M-FSX" proof="test">atomic_write creates a unique same-dir temp file using OS CSPRNG (BCryptGenRandom / /dev/urandom) with create_new (0600 on Unix), writes and syncs file and parent dir, renames with bounded transient retries, and preserves the old file on failure.</invariant>
+    <invariant id="R-SEC-FS.try-lock" owner="M-FSX" proof="test">lock_pilot acquires an exclusive std File::try_lock on persistent 0-byte state/&lt;p&gt;/.lock plus in-process Mutex, failing immediately with ERR_LOCKED (exit 5) when held.</invariant>
+  </requirement>
+
+  <requirement id="R-SEC-UI" status="accepted" source="SpecBank Mission Control UI security contract (src/ui.rs, docs/threat-model.md)">
+    <says>Mission Control UI server binds strictly to loopback, validates Host, Origin, Sec-Fetch-Site, Content-Type, and fixed-length non-short-circuiting CSPRNG CSRF token, serves embedded static assets with strict CSP and X-Frame-Options: DENY, forbids innerHTML/eval/inline handlers, and enforces single-flight mutations.</says>
+    <invariant id="R-SEC-UI.loopback" owner="M-UI" proof="test">TcpListener binds strictly to 127.0.0.1 with no external bind option and prints SPECBANK_UI_URL=http://127.0.0.1:&lt;port&gt;.</invariant>
+    <invariant id="R-SEC-UI.host-check" owner="M-UI" proof="test">Requests with a Host header other than loopback 127.0.0.1:&lt;port&gt; or localhost:&lt;port&gt; (or cross-site Sec-Fetch-Site / Referer) are rejected with HTTP 403.</invariant>
+    <invariant id="R-SEC-UI.origin-token" owner="M-UI" proof="test">Every POST /api/* requires exact loopback Origin, same-origin Sec-Fetch-Site (when present), Content-Type: application/json, and fixed-length non-short-circuiting matching X-SpecBank-Token, else HTTP 403 with zero CORS headers.</invariant>
+    <invariant id="R-SEC-UI.csp" owner="M-UI" proof="test">Every HTTP response carries the exact zero-inline Content-Security-Policy, X-Frame-Options: DENY, nosniff, no-referrer, COOP, CORP, and no-store headers.</invariant>
+    <invariant id="R-SEC-UI.no-innerhtml" owner="M-WEB M-UI M-VERIFY" proof="test">Zero occurrences of innerHTML, outerHTML, insertAdjacentHTML, document.write, eval(, new Function, javascript:, or inline HTML on*= handlers exist in embedded UI assets or web/.</invariant>
+    <invariant id="R-SEC-UI.static-embedded" owner="M-UI" proof="test">Static web assets (/, /app.js, /style.css) are served solely from compile-time include_str! buffers with no filesystem path joins.</invariant>
+    <invariant id="R-SEC-UI.single-flight" owner="M-UI" proof="test">Concurrent mutating POST requests are serialized via a single-flight lock returning HTTP 409 ERR_BUSY while in flight, and request bodies above 1 MiB return HTTP 413.</invariant>
+  </requirement>
+
+  <requirement id="R-GATES" status="accepted" source="SpecBank verification funnel contract (src/oracle.rs, docs/architecture.md)">
+    <says>Verification funnel G0 through G4 runs in strict order, installs standby only after G0-G3 pass, and leaves the active bank untouched on any rejection.</says>
+    <invariant id="R-GATES.order" owner="M-ORACLE" proof="test">Candidates traverse pre, G0, G1, G2, G3 in strict order, stopping at the first failing gate with one receipt.</invariant>
+    <invariant id="R-GATES.standby-after-g3" owner="M-ORACLE M-DOCTOR" proof="test">A candidate bank is written and promoted only after G0, G1, G2, and G3 all pass.</invariant>
+    <invariant id="R-GATES.active-untouched" owner="M-ORACLE M-DOCTOR M-BANK" proof="test">Any rejected candidate leaves the active bank SHA, active bank file, and serving output unchanged.</invariant>
+  </requirement>
+
+  <requirement id="R-GOLDEN" status="accepted" source="SpecBank Gate 1 golden contract (src/oracle.rs, src/pilot.rs)">
+    <says>Gate 1 checks every golden and promoted witness vector for exact return code and output bytes, and promoted counterexamples remain permanently enforced.</says>
+    <invariant id="R-GOLDEN.exact" owner="M-ORACLE M-PILOT" proof="test">G1 evaluates all vectors in golden.jsonl union promoted.jsonl in F mode, requiring exact return code and byte-identical output.</invariant>
+    <invariant id="R-GOLDEN.promoted-permanent" owner="M-WITNESS M-ORACLE" proof="test">A counterexample appended to state/&lt;p&gt;/promoted.jsonl stays enforced in all future G1 runs and changes spec_sha so stale incidents cannot bypass it.</invariant>
+  </requirement>
+
+  <requirement id="R-STATELESS" status="accepted" source="SpecBank Gate 2 repeatability contract (src/oracle.rs, src/exec.rs)">
+    <says>Gate 2 checks warm/fresh output equality for C2 in forward, reverse, and seeded shuffled orders (slot_reset only, no memory wipe); passing is a bounded repeatability check and not a general proof of statelessness or cross-call isolation (use fresh F-mode instances wherever independent calls are mandatory).</says>
+    <invariant id="R-STATELESS.w-fwd-eq-f" owner="M-ORACLE M-EXEC" proof="test">W-mode forward replay over C2 equals F-mode outputs byte-for-byte, catching forward state leaks (state_leak.c) with ERR_STATEFUL_MISMATCH.</invariant>
+    <invariant id="R-STATELESS.w-rev-eq-f" owner="M-ORACLE M-EXEC" proof="test">W-mode reverse replay over C2 equals F-mode outputs byte-for-byte.</invariant>
+    <invariant id="R-STATELESS.w-shuf-eq-f" owner="M-ORACLE M-EXEC" proof="test">W-mode seeded shuffled replay over C2 equals F-mode outputs byte-for-byte.</invariant>
+  </requirement>
+
+  <requirement id="R-FUEL" status="accepted" source="SpecBank fuel metering contract (src/exec.rs, src/pilot.rs)">
+    <says>Every call runs under a deterministic linear fuel budget plus epoch interruption wall cap, classifying exhaustion cleanly as FuelExhausted.</says>
+    <invariant id="R-FUEL.budget" owner="M-EXEC M-PILOT" proof="test">Fuel budget equals spec.fuel_base + spec.fuel_per_byte * in_len and all good pilots complete worst-case inputs well within budget.</invariant>
+    <invariant id="R-FUEL.exhaust-classified" owner="M-EXEC M-ORACLE" proof="test">Infinite-loop slots exhaust fuel and map cleanly to Outcome::Trap(TrapKind::FuelExhausted) and ERR_FUEL_EXHAUSTED.</invariant>
+    <invariant id="R-FUEL.deterministic" owner="M-EXEC" proof="test">Repeated evaluations of the same input on the same slot consume identical fuel_used.</invariant>
+  </requirement>
+
+  <requirement id="R-TRAPS" status="accepted" source="SpecBank trap containment contract (src/exec.rs, src/oracle.rs)">
+    <says>Runtime traps (infinite loop, memory OOB, integer division by zero) are caught, classified accurately, discard output, poison warm instances, and leave bank state unchanged.</says>
+    <invariant id="R-TRAPS.loop" owner="M-EXEC M-ORACLE M-FIXTURES" proof="test">fixtures/evil/loop.c is rejected with ERR_FUEL_EXHAUSTED (TrapKind::FuelExhausted).</invariant>
+    <invariant id="R-TRAPS.oob" owner="M-EXEC M-ORACLE M-FIXTURES" proof="test">fixtures/evil/oob.c is rejected with ERR_TRAP (TrapKind::MemoryOob) and poisons any warm instance.</invariant>
+    <invariant id="R-TRAPS.div0" owner="M-EXEC M-ORACLE M-FIXTURES" proof="test">fixtures/evil/div0.c is rejected with ERR_TRAP (TrapKind::IntDivByZero).</invariant>
+    <invariant id="R-TRAPS.state-unchanged" owner="M-ORACLE M-BANK" proof="test">Running negative proofs and attack fixtures leaves state/ banks and head unchanged (and negative proofs leave state/ byte-identical).</invariant>
+  </requirement>
+
+  <requirement id="R-DIFF" status="accepted" source="SpecBank Gate 3 differential contract (src/oracle.rs, verify.mjs)">
+    <says>Gate 3 proves semantic equivalence across a 10 000-input seeded differential corpus, metamorphic laws, 100% mutant kills, and independent Node V8 second-engine WASM parity.</says>
+    <invariant id="R-DIFF.corpus-10k-seeded" owner="M-ORACLE M-PILOT" proof="test">G3a compares WasmSlotF against RustReference across golden, promoted, boundary, and 10000 seeded fuzz inputs with exact Outcome equality.</invariant>
+    <invariant id="R-DIFF.laws" owner="M-LAWS M-ORACLE" proof="test">G3b runs 256 seeded instances of all 3 metamorphic laws per pilot without consulting the reference oracle.</invariant>
+    <invariant id="R-DIFF.mutants-killed" owner="M-ORACLE M-PILOTS-DATA M-CLI" proof="test">Every mutant in pilots/&lt;p&gt;/mutants/*.c and pilots/&lt;p&gt;/faulty.c is rejected by G1-G3 (100% kill rate).</invariant>
+    <invariant id="R-DIFF.v8-parity" owner="M-VERIFY" proof="log">verify.mjs executes each good banked .wasm in Node.js WebAssembly (V8) over golden union promoted via ABI v1 protocol and verifies byte-for-byte parity with wasmtime.</invariant>
+  </requirement>
+
+  <requirement id="R-CANARY" status="accepted" source="SpecBank Gate 4 smoke-canary contract (src/oracle.rs, src/bank.rs)">
+    <says>Gate 4 verifies 64 live serving canary samples tagged with sample_gen after swap against RustReference (built-in pilots) or the configured oracle provider (custom pilots), rolling back and quarantining on confirmed candidate mismatch while rolling back without quarantine on OracleError.</says>
+    <invariant id="R-CANARY.k64" owner="M-ORACLE M-PILOT" proof="test">G4 evaluates K=64 fresh seeded canary samples through Bank::eval against RustReference for built-in pilots or the configured oracle provider for custom pilots.</invariant>
+    <invariant id="R-CANARY.sample-gen" owner="M-BANK M-ORACLE" proof="test">Every canary sample carries sample_gen == head.gen from the live serving snapshot.</invariant>
+    <invariant id="R-CANARY.auto-rollback" owner="M-ORACLE M-BANK" proof="test">A confirmed G4 candidate mismatch automatically rolls back (gen+1, actor HOST), quarantines the candidate wasm SHA under spec_sha, and writes a receipt.</invariant>
+    <invariant id="R-CANARY.oracle-error" owner="M-ORACLE M-BANK" proof="test">An OracleError during G4 canary evaluation or shrinking automatically rolls back (gen+1, actor HOST) without quarantining the candidate wasm SHA or consuming heal attempts.</invariant>
+  </requirement>
+
+  <requirement id="R-GEN" status="accepted" source="SpecBank generation monotonicity contract (src/ledger.rs, src/bank.rs)">
+    <says>Bank generations are strictly monotonic across all transitions including rollbacks and are never reused.</says>
+    <invariant id="R-GEN.monotonic" owner="M-LEDGER M-BANK" proof="test">Every init, fault_inject, swap, and rollback increases gen by exactly 1.</invariant>
+    <invariant id="R-GEN.never-reused" owner="M-LEDGER M-BANK" proof="test">Rolling back from gen N to the previous bank produces gen N+1, never N-1, so incident bindings can never collide.</invariant>
+  </requirement>
+
+  <requirement id="R-LEDGER" status="accepted" source="SpecBank WAL ledger contract (src/ledger.rs, src/bank.rs)">
+    <says>The ledger WAL is append-only, recovers a missing or 1-step-behind head.json deterministically, and fails closed on torn tails unless explicitly repaired.</says>
+    <invariant id="R-LEDGER.append-only" owner="M-LEDGER" proof="test">ledger::append appends a single JSONL line with synced durability without rewriting prior lines.</invariant>
+    <invariant id="R-LEDGER.crash-recover" owner="M-BANK M-LEDGER" proof="test">Bank::load deterministically replays ledger.jsonl and rebuilds head.json when missing or exactly one sequence behind, rejecting other divergence as ERR_TAMPERED.</invariant>
+    <invariant id="R-LEDGER.torn-tail-fail-closed" owner="M-LEDGER M-CLI" proof="test">A final ledger line lacking a trailing newline fails closed with ERR_LEDGER_INTEGRITY (exit 3), and --repair-torn-tail truncates only that incomplete tail and logs a repair event.</invariant>
+  </requirement>
+
+  <requirement id="R-FAILCLOSED" status="accepted" source="SpecBank fail-closed tamper contract (src/bank.rs, src/ledger.rs, src/main.rs)">
+    <says>State tampering (corrupted active or standby bank SHA, broken ledger chain, or mismatched head.json) fails closed with CLI exit code 3.</says>
+    <invariant id="R-FAILCLOSED.sha-both" owner="M-BANK" proof="test">Corrupting a single byte of either the active or standby .wasm bank fails load with ERR_BANK_HASH_MISMATCH.</invariant>
+    <invariant id="R-FAILCLOSED.chain-break" owner="M-LEDGER M-BANK" proof="test">Editing any byte of an existing ledger line fails load with ERR_LEDGER_INTEGRITY.</invariant>
+    <invariant id="R-FAILCLOSED.exit3" owner="M-CLI M-ERROR" proof="test">CLI exits with code 3 on ERR_LEDGER_INTEGRITY, ERR_BANK_HASH_MISMATCH, ERR_TAMPERED, ERR_REPARSE_POINT, ERR_SECRET_LEAK, ERR_WITNESS_LEAK, and ERR_BOTH_BANKS_FAILED.</invariant>
+  </requirement>
+
+  <requirement id="R-RECEIPT" status="accepted" source="SpecBank receipt schema contract (src/schema.rs, src/oracle.rs)">
+    <says>Every rejection emits one structured specbank.receipt.v1 JSON receipt with a ddmin-shrunk counterexample and deterministic failure_fingerprint.</says>
+    <invariant id="R-RECEIPT.schema" owner="M-SCHEMA M-ORACLE" proof="test">Receipts serialize with schema "specbank.receipt.v1" and all frozen receipt.v1 fields including verdict, stage, check, error_code, binding, engine, and bank_active_unchanged.</invariant>
+    <invariant id="R-RECEIPT.one-shrunk-counterexample" owner="M-ORACLE" proof="test">oracle::shrink applies bounded greedy ddmin (&lt;=256 evals) preserving failure class and marks shrunk:true on shrunk failing_input.</invariant>
+    <invariant id="R-RECEIPT.fingerprint" owner="M-SCHEMA M-ORACLE" proof="test">failure_fingerprint equals sha256(stage|check|error_code|failing_input.sha256).</invariant>
+  </requirement>
+
+  <requirement id="R-WITNESS" status="accepted" source="SpecBank witness challenger contract (src/witness.rs, src/bank.rs)">
+    <says>Independent WITNESS probes the active bank with hidden vectors and seeded fuzz, promotes at most one reproducible counterexample, rolls back to a passing standby, or marks DEGRADED_NEEDS_HEAL when both fail.</says>
+    <invariant id="R-WITNESS.promote-one" owner="M-WITNESS" proof="test">On reproducible mismatch, witness promotes exactly one shortest failing input into state/&lt;p&gt;/promoted.jsonl (deduped) and records witness_consumed.jsonl and witness_hit.</invariant>
+    <invariant id="R-WITNESS.rollback-on-hit" owner="M-WITNESS M-BANK" proof="test">When standby passes G0+G1(updated)+G3a after a witness hit, witness rolls back (gen+1, actor WITNESS) and quarantines the active SHA.</invariant>
+    <invariant id="R-WITNESS.both-fail-degraded" owner="M-WITNESS M-BANK" proof="test">When no standby exists or standby also fails the new counterexample, status becomes DEGRADED_NEEDS_HEAL and witness exits fail-closed (ERR_BOTH_BANKS_FAILED, exit 3).</invariant>
+  </requirement>
+
+  <requirement id="R-PILOT-PRICE" status="accepted" source="pilots/ru-price-normalizer/SPEC.md">
+    <says>Pilot ru-price-normalizer implements the frozen 48-byte binary Russian price/unit-price/discount contract, rejects faulty.c, passes all hidden witness traps, and matches across Rust, Python, and Node.</says>
+    <invariant id="R-PILOT-PRICE.wire" owner="M-PILOT M-REFERENCE M-PILOTS-DATA" proof="test">ru-price-normalizer slot.c and reference emit exact 48-byte LE records and enforce the pilot SPEC.md grammar and error precedence (-1..-7).</invariant>
+    <invariant id="R-PILOT-PRICE.faulty-rejected" owner="M-PILOTS-DATA M-ORACLE" proof="test">ru-price-normalizer faulty.c (U+202F separator and 1-decimal bugs) is rejected at Gate 1.</invariant>
+    <invariant id="R-PILOT-PRICE.witness-traps" owner="M-PILOTS-DATA M-WITNESS" proof="test">ru-price-normalizer passes all hidden witness traps (overflow, zero qty, negative, invalid UTF-8, 100 KiB flood, bad discount).</invariant>
+    <invariant id="R-PILOT-PRICE.three-impl-golden" owner="M-PILOTS-DATA M-VERIFY" proof="test">ru-price-normalizer golden.jsonl agrees byte-for-byte across Rust reference, pilots/ru-price-normalizer/bench/ref.py, and bench/ref.mjs.</invariant>
+  </requirement>
+
+  <requirement id="R-PILOT-HYGIENE" status="accepted" source="pilots/ru-text-hygiene/SPEC.md">
+    <says>Pilot ru-text-hygiene implements strict UTF-8 validation, invisible stripping, space/punctuation normalization, and Cyrillic/Latin homoglyph detection with 3-impl golden parity.</says>
+    <invariant id="R-PILOT-HYGIENE.wire" owner="M-PILOT M-REFERENCE M-PILOTS-DATA" proof="test">ru-text-hygiene slot.c and reference emit the exact 32-byte header + cleaned UTF-8 stream and reject invalid UTF-8 with -4.</invariant>
+    <invariant id="R-PILOT-HYGIENE.faulty-rejected" owner="M-PILOTS-DATA M-ORACLE" proof="test">ru-text-hygiene faulty.c (missed U+2800/U+00AD and narrow confusable set) is rejected at Gate 1.</invariant>
+    <invariant id="R-PILOT-HYGIENE.witness-traps" owner="M-PILOTS-DATA M-WITNESS" proof="test">ru-text-hygiene passes all hidden witness traps (4-byte emoji, truncated/overlong/surrogate UTF-8, pure Latin non-flags, 64 KiB invisible flood).</invariant>
+    <invariant id="R-PILOT-HYGIENE.three-impl-golden" owner="M-PILOTS-DATA M-VERIFY" proof="test">ru-text-hygiene golden.jsonl agrees byte-for-byte across Rust reference, pilots/ru-text-hygiene/bench/ref.py, and bench/ref.mjs.</invariant>
+  </requirement>
+
+  <requirement id="R-PILOT-SWM" status="accepted" source="pilots/swm-frame-codec/SPEC.md">
+    <says>Pilot swm-frame-codec implements the stateless 8-byte prev_seq envelope + SWM1 binary frame stream validator with IEEE CRC32 (0xCBF43926) and 3-impl golden parity.</says>
+    <invariant id="R-PILOT-SWM.wire" owner="M-PILOT M-REFERENCE M-PILOTS-DATA" proof="test">swm-frame-codec slot.c and reference validate SWM1 headers, IEEE CRC32 (0xCBF43926), wrap-proof truncation, strict replay monotonicity, and emit 24-byte header + descriptors.</invariant>
+    <invariant id="R-PILOT-SWM.faulty-rejected" owner="M-PILOTS-DATA M-ORACLE" proof="test">swm-frame-codec faulty.c (off-by-one truncation and &lt; vs &lt;= replay bugs) is rejected at Gate 1.</invariant>
+    <invariant id="R-PILOT-SWM.witness-traps" owner="M-PILOTS-DATA M-WITNESS" proof="test">swm-frame-codec passes all hidden witness traps (0xFFFFFFFF plen, 0/7/8+0/8+23 lengths, u64::MAX replay, reserved flags).</invariant>
+    <invariant id="R-PILOT-SWM.three-impl-golden" owner="M-PILOTS-DATA M-VERIFY" proof="test">swm-frame-codec golden.jsonl agrees byte-for-byte across Rust reference, pilots/swm-frame-codec/bench/ref.py, and bench/ref.mjs.</invariant>
+  </requirement>
+
+  <requirement id="R-UI" status="accepted" source="SpecBank Mission Control UI contract (src/ui.rs, web/*)">
+    <says>Mission Control observatory provides all frozen data-testids and completes the full Fault -&gt; Attack -&gt; Stage -&gt; Heal -&gt; Witness -&gt; Rollback -&gt; Bench E2E cycle cleanly in Chromium.</says>
+    <invariant id="R-UI.e2e-cycle" owner="M-UI M-WEB" proof="log">Playwright Chromium E2E (tests/e2e/ui_e2e.py) completes the full lifecycle and XSS probe with 0 console/page errors and local untracked screenshots.</invariant>
+    <invariant id="R-UI.testids" owner="M-WEB M-UI" proof="test">web/index.html and web/app.js expose all frozen data-testid hooks for bank cards, action deck, eval workbench, timeline, and bench panel.</invariant>
+  </requirement>
+
+  <requirement id="R-BENCH" status="accepted" source="SpecBank benchmark harness contract (src/bench.rs, docs/benchmarks.md)">
+    <says>Benchmarking asserts exact SHA-256 output equality across F, W, Rust, Python, and Node before timing, runs ABBA/BAAB superblocks, and quantifies the A/A noise floor.</says>
+    <invariant id="R-BENCH.equal-before-time" owner="M-BENCH" proof="test">bench::run checks concatenated output SHA-256 across all treatments before timing and aborts with ERR_ORACLE_MISMATCH on any divergence.</invariant>
+    <invariant id="R-BENCH.abba" owner="M-BENCH" proof="test">Benchmark executes ABBA/BAAB interleaved superblocks and writes valid JSON metrics (ops/s, MB/s, median/p95/p99) to state/&lt;p&gt;/bench-last.json.</invariant>
+    <invariant id="R-BENCH.aa-noise-floor" owner="M-BENCH" proof="test">Full benchmark mode runs A/A null blocks with bootstrap 95% CI and flags cells noisy when the A/A CI leaves [0.98, 1.02].</invariant>
+  </requirement>
+
+  <requirement id="R-EVIDENCE" status="accepted" source="SpecBank GRACE verification contract (verify.mjs, src/main.rs)">
+    <says>Verification binds all evidence to a normalized-LF code hash across code, tests, pilots, web, templates, fixtures, and normative GRACE XML, writing evidence.json, latest.json, history.jsonl, and runtime.log.</says>
+    <invariant id="R-EVIDENCE.code-hash-bound" owner="M-CLI M-VERIFY" proof="test">code_hash hashes all normative source, test, pilot, web, template, fixture, and GRACE XML files with LF normalization and detects mid-run edits.</invariant>
+    <invariant id="R-EVIDENCE.runtime-log" owner="M-CLI M-VERIFY" proof="log">verify.mjs appends current-hash ISO-8601 verdict lines (code=&lt;16hex&gt;) to .grace/evidence/runtime.log, records .grace/evidence/history.jsonl, and writes .grace/evidence/evidence.json and compact .grace/evidence/latest.json.</invariant>
+  </requirement>
+
+  <requirement id="R-SDK" status="accepted" source="SpecBank embedding runtime and SDK contract (include/specbank_embed.h, docs/architecture.md)">
+    <says>Read-only embedding runtime, caller-owned-buffer C-ABI cdylib (specbank_ffi), SBX1 stdio IPC server, CLI eval/--version, and zero-dependency Python (&gt;= 3.10) ctypes and Node.js (&gt;= 22) IPC SDKs with verified-only default admission and monotonic live reload.</says>
+    <invariant id="R-SDK.read-only-runtime" owner="M-RUNTIME M-BANK M-EXEC M-CLI" proof="test">Ctx::open_readonly, Bank::load_readonly, SlotRuntime::open_readonly, and CLI eval/--version perform zero writes, never probe clang or create .lock, reject reparse/UNC/device paths, check Engine::is_ticker_alive(), and admit only HEALTHY verified banks unless SB_FLAG_ALLOW_DEGRADED (forced F-mode on unverified banks) is set.</invariant>
+    <invariant id="R-SDK.cabi-soundness" owner="M-FFI M-RUNTIME" proof="test">specbank_ffi cdylib requires panic=unwind, guards all 8 caller-owned-buffer exports with catch_unwind and mem::forget(payload) (with pure-constant sb_embed_abi_version and post-poison readable sb_last_error), enforces atomic panic poison across remaining exports, asserts 64-byte align-8 SbEvalMeta in C11 and Rust, checks alignment/non-overlap/zero-len/caps, pins the DLL on Windows, and sanitizes sb_last_error (&lt;= 512 B).</invariant>
+    <invariant id="R-SDK.one-snapshot-batch" owner="M-RUNTIME M-FFI M-SERVE" proof="test">SBQ1/SBR1 batch evaluation (1..=4096 items, &lt;= 16 MiB in, &lt;= 32 MiB out) pins one Arc&lt;LiveSnapshot&gt; across the batch and uses a stack-scoped WarmInstance only when verified==true with zero thread_local pinning.</invariant>
+    <invariant id="R-SDK.live-reload-monotonic" owner="M-RUNTIME M-FFI M-SERVE" proof="test">SlotRuntime::reload and SB_FLAG_AUTO_RELOAD enforce monotonic (gen, ledger_seq, ledger_tip, active_wasm_sha) across live Bank A/B swaps and fail closed with SB_RC_INTEGRITY plus cache eviction on tamper, regression, or reparse errors.</invariant>
+    <invariant id="R-SDK.python-ctypes-parity" owner="M-SDK-PY M-FFI M-SERVE" proof="test">Zero-dependency Python (&gt;= 3.10) ctypes SDK (and optional IPC transport) matches golden vectors byte-for-byte across built-in pilots, passes SB_RC_SPACE resize, batch-1000 F/W parity, multithreaded eval, and live Bank A-&gt;B reload.</invariant>
+    <invariant id="R-SDK.node-ipc-parity" owner="M-SDK-NODE M-SERVE" proof="test">Zero-dependency Node.js (&gt;= 22) SDK over specbank serve --stdio --binary (SBX1) and --ndjson matches golden vectors byte-for-byte with BigInt 64-bit fields, batch-1000 F/W parity, monotonic reload, fail-closed framing, and &lt; 100 ms stdin EOF exit.</invariant>
+  </requirement>
+
+  <requirement id="R-CUSTOM" status="accepted" source="SpecBank custom pilot contract (src/custom.rs, docs/architecture.md)">
+    <says>Declarative custom pilots via additive PilotKey (freezing PilotId: Copy and 57 ErrCodes), strict CustomSpec validation, closed contained oracle providers with OracleError isolation, oracle-free witness firewall, and specbank new scaffolding.</says>
+    <invariant id="R-CUSTOM.slug-and-isolation" owner="M-CUSTOM M-BANK M-CLI" proof="test">PilotKey prevents built-in shadowing, validates custom ASCII slugs and strict CustomSpec (deny_unknown_fields, duplicate JSON key rejection, checked fuel bounds &lt;= 1.5B, reserved ABI codes), and specbank new refuses repo pilots/ without --in-repo.</invariant>
+    <invariant id="R-CUSTOM.oracle-opt-in-contained" owner="M-CUSTOM M-ORACLE M-CLI M-FSX" proof="test">oracle.kind is closed to wasm_ref/python/node with pinned oracle.sha256; wasm_ref rejects self/bank SHA match, while python/node require --allow-external-oracle and run with CWD binary-hijack defense, verified script snapshot, env_clear, temp CWD, 30 s timeout with process-tree reaping (Windows Job Object / Unix process group), and strict binary batch framing.</invariant>
+    <invariant id="R-CUSTOM.oracle-error-isolation" owner="M-CUSTOM M-ORACLE M-WITNESS M-DOCTOR" proof="test">OracleError stays strictly separate from Outcome so oracle crashes, traps, timeouts, or bad framing never match candidate traps, never consume heal attempts, never quarantine candidates, and never consume witness vectors.</invariant>
+    <invariant id="R-CUSTOM.witness-firewall-no-exec" owner="M-PILOT M-WITNESS M-DOCTOR" proof="test">pilot::load_hidden_inputs_only parses witness_hidden.jsonl directly with zero oracle calls, ensuring witness::hidden_inputs and doctor::stage never execute any built-in or external oracle.</invariant>
+  </requirement>
+
+  <requirement id="R-INBOX" status="accepted" source="SpecBank closed-loop inbox contract (src/inbox.rs, docs/integrations/dot-self-healing.md)">
+    <says>Shared hardened closed-loop Dot Inbox (CLI + UI) with cross-platform open-handle single-link containment, content-addressed op_id idempotent ingestion, torn-write watch debouncing, and strictly read-only doctor-status.</says>
+    <invariant id="R-INBOX.open-handle-contained" owner="M-INBOX M-FSX M-DOCTOR" proof="test">read_inbox_file_bounded enforces flat .md host names, reparse/symlink rejection, canonical parent containment, open-handle single-link (nlink == 1 on Windows and Unix with O_NOFOLLOW|O_NONBLOCK) and &lt;= 1 MiB checks, NUL rejection, entry_id TOCTOU verification, and duplicate JSON key rejection.</invariant>
+    <invariant id="R-INBOX.idempotent-ingest" owner="M-INBOX M-DOCTOR M-CLI" proof="test">ingest_entry, ingest_once, and watch_loop hold a single pilot lock, deduplicate via content-addressed op_id in ingested_replies.jsonl, debounce torn writes (&gt;= 400 ms + END_OF_REPORT), write immutable dot-archive receipts, keep inbox read-only by default, and archive safely on move.</invariant>
+    <invariant id="R-INBOX.readonly-status" owner="M-INBOX M-BANK M-CLI" proof="test">scan_inbox and doctor_status (specbank doctor-status) run strictly read-only via Ctx::open_readonly and Bank::load_readonly, emitting metadata-only summaries with zero raw Markdown, zero host paths, zero .lock creation, and zero head.json auto-repair.</invariant>
+  </requirement>
+
+  <requirement id="R-UI-V2" status="accepted" source="SpecBank Mission Control UI v2 contract (src/ui.rs, src/diff.rs, web/*)">
+    <says>Mission Control UI v2 adds bounded read-only A-vs-B source diff, fleet status, server-scrubbed audit report export, Dot Inbox healing, and A-vs-B eval comparison while preserving all frozen v1 security and UI contracts.</says>
+    <invariant id="R-UI-V2.diff-readonly-scrubbed" owner="M-DIFF M-UI" proof="test">Token-gated read-only GET /api/diff keeps Bank A left and Bank B right across rollbacks, verifies SHA-256 before LF normalization, enforces bounded Myers/LCS caps (2M comps, 2000 lines, 256 KiB), scrubs secrets and witness needles fail-closed, and caches public-golden fuel deltas.</invariant>
+    <invariant id="R-UI-V2.fleet-and-report" owner="M-UI M-WEB" proof="test">GET /api/fleet summarizes built-in and custom pilots read-only without per-poll Bank::load, and token-gated GET /api/report?pilot=&lt;p&gt;&amp;format=json|md serves allowlisted scrubbed (&lt;= 64 KiB, zero host paths, zero CSRF token) downloads with Content-Disposition only on HTTP 200.</invariant>
+    <invariant id="R-UI-V2.inbox-and-compare" owner="M-UI M-WEB M-INBOX" proof="test">Token-gated GET /api/dot-inbox, POST /api/heal dot_inbox with TOCTOU entry_id and mutual exclusion, POST /api/stage scrubbed prompt_md/pack_rel, and lock-free POST /api/eval compare full-Outcome A-vs-B evaluation operate safely.</invariant>
+    <invariant id="R-UI-V2.literal-and-compat" owner="M-UI M-WEB" proof="test">Mission Control UI v2 preserves exact CSP_HEADER, ui::serve, LiveCache, all 37 frozen data-testids, zero forbidden DOM sinks or inline scripts/styles, literal textContent diff rendering safe against XSS, and expanded exact golden presets.</invariant>
+  </requirement>
+
+  <requirement id="R-INTEG" status="accepted" source="SpecBank integration adapters contract (custom-pilots/*, integrations/*)">
+    <says>Flagship custom pilot ru-unit-shrinkflation and non-invasive opt-in Python integration adapters for ru-marketplace-mcp and humanizer-ru with zero edits to upstream repos and zero hardcoded personal paths.</says>
+    <invariant id="R-INTEG.shrinkflation-parity" owner="M-CUSTOM-PILOT M-INTEG M-SDK-PY" proof="test">custom-pilots/ru-unit-shrinkflation compiles reproducibly under LLVM clang &gt;= 20, passes G0-G4 and hidden witness checks, kills faulty.c and m1.c at G1, and achieves 100% parity, pure-Python fallback, and ReDoS resilience in integrations/ru_marketplace.</invariant>
+    <invariant id="R-INTEG.humanizer-narrow-parity" owner="M-INTEG M-SDK-PY" proof="test">integrations/humanizer_ru defaults to off, accelerates only the provably-identical 5-char narrow prose subset (normalized_spaces==0 and normalized_punct==0) with 0 mismatches against pure Python, falls back safely on all documented out-of-scope cases, and makes zero upstream repo edits.</invariant>
+  </requirement>
+</requirements>

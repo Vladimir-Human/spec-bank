@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="290" viewBox="0 0 680 290" role="img" aria-labelledby="t d">
+  <title id="t">specbank: dual-bank A/B verification funnel and rollback</title>
+  <desc id="d">Terminal replay of specbank heal ru-price-normalizer: G0 reproducible clang compile and static WASM audit, G1 golden and promoted vectors, G2 fresh versus warm state check and seeded fuzz, G3 reference oracle and metamorphic laws, atomic Bank A to Bank B swap at gen=2 with G4 live canary and SHA-256 ledger chain, keeping Bank A on standby for instant rollback.</desc>
+  <style>
+    .m { font-family: "IBM Plex Mono", "JetBrains Mono", "DejaVu Sans Mono", Consolas, ui-monospace, Menlo, monospace; font-size: 14px; }
+    .hdr { font-family: "IBM Plex Mono", "JetBrains Mono", "DejaVu Sans Mono", Consolas, ui-monospace, Menlo, monospace; font-size: 12px; fill: #57606a; }
+    .ink { fill: #1f2328; }
+    .soft { fill: #57606a; }
+    .dim { fill: #57606a; }
+    .acc { fill: #0969da; }
+    .val { fill: #9a6700; }
+    .ok { fill: #116329; font-weight: 600; }
+  </style>
+  <rect x="0.75" y="0.75" width="678.5" height="288.5" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <path d="M1.5 12a10.5 10.5 0 0 1 10.5-10.5h656a10.5 10.5 0 0 1 10.5 10.5v24H1.5z" fill="#f6f8fa"/>
+  <line x1="1.5" y1="36" x2="678.5" y2="36" stroke="#d8dee4"/>
+  <circle cx="22" cy="18" r="5.5" fill="#e5a19b"/>
+  <circle cx="40" cy="18" r="5.5" fill="#e8c57a"/>
+  <circle cx="58" cy="18" r="5.5" fill="#8fd4a4"/>
+  <text x="340" y="22.5" text-anchor="middle" class="hdr">specbank · dual-bank A/B verification</text>
+
+  <text x="22" y="64" class="m"><tspan class="acc">›</tspan><tspan class="ink" dx="7">specbank heal </tspan><tspan class="val">ru-price-normalizer</tspan><tspan class="ink"> --src candidate.c</tspan></text>
+
+  <text x="22" y="96" class="m soft">G0 compile</text><text x="244" y="96" text-anchor="end" class="m ok">PASS</text><text x="266" y="96" class="m ink">C99 lint · 2x repro clang · 0 imports</text>
+  <text x="22" y="122" class="m soft">G1 golden+prom</text><text x="244" y="122" text-anchor="end" class="m ok">PASS</text><text x="266" y="122" class="m ink">golden + promoted vectors · F-mode ok</text>
+  <text x="22" y="148" class="m soft">G2 state+fuzz</text><text x="244" y="148" text-anchor="end" class="m ok">PASS</text><text x="266" y="148" class="m ink">fresh == warm (slot_reset) · fuzz ok</text>
+  <text x="22" y="174" class="m soft">G3 diff+laws</text><text x="244" y="174" text-anchor="end" class="m ok">PASS</text><text x="266" y="174" class="m ink">reference oracle · metamorphic laws</text>
+
+  <rect x="14" y="191" width="652" height="28" rx="6" fill="#dafbe1" stroke="#82c997" stroke-width="1"/>
+  <text x="22" y="210" class="m ok">SWAP Bank A -&gt; B</text><text x="244" y="210" text-anchor="end" class="m ok">gen=2</text><text x="266" y="210" class="m ok">G4 canary ok · ledger sha256 chained</text>
+
+  <line x1="22" y1="238" x2="658" y2="238" stroke="#d8dee4"/>
+  <text x="22" y="266" class="m"><tspan class="ok">active:</tspan><tspan class="ink" dx="6">bank_b (verified) · Bank A standby · rollback (gen+1)</tspan></text>
+</svg>

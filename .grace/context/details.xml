@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<details project="specbank" note="Non-normative overflow for architecture decisions, toolchain measurements, and security invariants. Excluded from codeHash.">
+  <detail ref="R-ABI">
+    D1: slot_eval(i32 in_len) -&gt; i32 with 4 exported buffer geometry getters so the host never passes arbitrary pointers into stack or statics.
+    D3/D4: F mode uses a fresh Store + InstancePre::instantiate per call on the default on-demand allocator (no pooling in v1); W mode reuses one instance calling slot_reset() before every eval without memory wipe. Both modes call slot_reset() before slot_eval() and re-apply fuel afterwards so fuel_used covers only slot_eval().
+    D5: Fixed-layout little-endian binary outputs for all 3 pilots; host decoders produce JSON for UI and receipts.
+  </detail>
+  <detail ref="R-BUILD">
+    Toolchain contract: LLVM clang &gt;= 20 with sibling wasm-ld (override via SPECBANK_CLANG; Rejects Apple Clang and LLVM &lt; 20).
+    Pinned features: -mcpu=mvp -mbulk-memory -mbulk-memory-opt -msign-ext -mmutable-globals.
+    -MD -MF &lt;tmp&gt;/deps.d verified working in the single compile+link invocation (deps.d lists exactly slot.c and slot_abi.h).
+  </detail>
+  <detail ref="R-SEC-CC">
+    Security lexing model: C translation phases 1-3 lexing strips comments to single spaces and skips string/char literals before matching directives and forbidden tokens.
+    Bans ## token pasting, __FILE__/__FILE_NAME__/__BASE_FILE__/__DATE__/__TIME__/__TIMESTAMP__/__COUNTER__/__INCLUDE_LEVEL__, and adds a defense-in-depth clang -E preprocessor rescan (compiler::rescan_preprocessed) verified independently with lint_with(allow_paste: true).
+  </detail>
+  <detail ref="R-SEC-G0">
+    Validator features: wasmparser 0.263 SB_FEATURES = MUTABLE_GLOBAL | SIGN_EXTENSION | BULK_MEMORY_OPT = 0x800000005.
+    D23: 0 tables and 1 empty funcref table (max &lt;= 1, no elements, not exported) are both accepted.
+    wasmtime 51.0.1 disables REFERENCE_TYPES via config.wasm_features(..., false) and disables multi_value, floats, SIMD (after disabling relaxed_simd first), threads, exceptions, GC, function_references, component_model.
+  </detail>
+  <detail ref="R-SEC-ROLES">
+    D8: Max 3 G1-reaching heal attempts per base gen.
+    D16: Only the ONE promoted witness counterexample becomes public; all other witness failures reach DOCTOR as {failed_count, class}.
+    D19: Promoted vectors live in state/&lt;p&gt;/promoted.jsonl so pilot directories remain OWNER-immutable.
+    D22: Dot reply contract uses /* SPECBANK_CANDIDATE_BEGIN */ ... /* SPECBANK_CANDIDATE_END */ inside a ```c fence, plus UNSAT / SPEC_CONFLICT and &lt;!-- END_OF_REPORT --&gt;.
+    stage --retry-from only accepts canonical paths under state/&lt;p&gt;/receipts/ (no reparse points), parsed as receipt.v1 and re-serialized.
+    Witness firewall checks lower/upper hex for len &gt;= 4 B, quoted JSON token "&lt;hex&gt;" for 1..4 B (skipping empty 0-byte inputs), raw bytes &gt;= 8 B, serde_json-escaped UTF-8 &gt;= 8 B, and input sha256 hex.
+  </detail>
+  <detail ref="R-SEC-FS">
+    D10: std File::try_lock on persistent 0-byte state/&lt;p&gt;/.lock plus in-process Mutex.
+    D11: Content-addressed state/&lt;p&gt;/banks/&lt;sha256&gt;.wasm and sources/&lt;sha256&gt;.c; rollback is a pointer swap with gen+1.
+  </detail>
+  <detail ref="R-SEC-UI">
+    D12/D13: Loopback 127.0.0.1 port 7317 (or --port 0 printing SPECBANK_UI_URL=...); 1000 ms GET /api/state polling, no SSE.
+    Optional Playwright browser smoke test runs against a local Chromium installation.
+  </detail>
+  <detail ref="R-DIFF">
+    D9/D20: Single extension trait Exec in src/oracle.rs with 3 v1 impls (WasmSlotF, WasmSlotW, RustReference); Tier-2 backends reserved via schema fields backend_kind="wasm_core_v1", lang="c99".
+    D21: Node v24 WebAssembly (V8) second-engine parity in verify.mjs detects Cranelift miscompiles without adding Rust dependencies.
+  </detail>
+  <detail ref="R-SDK">
+    Workspace member crates/specbank-ffi (cdylib specbank_ffi.dll / libspecbank_ffi.so / libspecbank_ffi.dylib) avoids Windows MSVC specbank.pdb collision with [[bin]] specbank while keeping zero new external crates.
+    Caller-owned output buffers across all 8 C-ABI exports eliminate sb_free / cross-DLL allocator mismatch / Stacked Borrows UAF by construction.
+    Shared src/runtime.rs powers both C-ABI (Python ctypes primary) and specbank serve --stdio --binary (SBX1 24 B LE framing, Node v24 primary + optional Python IPC crash-isolated mode).
+    Batch caps: 1..=4096 items, batch_in &lt;= 16 MiB, batch_out &lt;= 32 MiB; stack-scoped WarmInstance inside eval_batch (no thread_local! pinning); default flags=0 admits only HEALTHY verified banks; SB_FLAG_ALLOW_DEGRADED forces F-mode when bank_verified is false (verified banks with ALLOW_DEGRADED | WARM may run W-mode).
+    Hardening: non-overlap check between out_buf and scalar out-pointers, size-probe with NULL/0 -&gt; SB_RC_SPACE, sanitized sb_last_error &lt;= 512 B via rewrite_home, SB_FLAG_AUTO_RELOAD tamper fails closed (SB_RC_INTEGRITY) + cache eviction.
+  </detail>
+  <detail ref="R-CUSTOM">
+    PilotId: Copy (3 variants) and ErrCode::ALL.len() == 57 remain frozen; PilotKey { Builtin(PilotId), Custom(String) } in src/custom.rs handles declarative custom pilots under --pilots-dir without shadowing built-ins.
+    oracle.kind closed to {wasm_ref, python, node}; wasm_ref runs under Gate 0/G0b and rejects self/bank SHA match; python/node require --allow-external-oracle, resolve interpreter safely off PATH (allowing OS symlinks outside untrusted repo/pilot/state/temp dirs), clear env, run in temp CWD with 30 s timeout and process-group kill, and use binary batch stdin/stdout framing.
+    OracleError is strictly separated from Outcome so oracle crashes/traps/timeouts never match candidate traps, never consume heal attempts, and never mark witness vectors consumed.
+    pilot::load_hidden_inputs_only parses witness_hidden.jsonl without executing any oracle.
+  </detail>
+  <detail ref="R-INBOX">
+    Shared src/inbox.rs for CLI ingest-dot/doctor-status and UI --dot-inbox.
+    Open-handle verification enforces regular disk file, non-reparse, non-directory, single hard link (nlink == 1), and size &lt;= 1_048_576 B; raw JSON duplicate-key rejection guards custom spec.json and Dot reply JSON blocks.
+    Content-addressed op_id dedup in state/&lt;p&gt;/ingested_replies.jsonl prevents recompile spin; default --archive-mode keep leaves inbox dir read-only; --watch debounces torn writes via 2 identical (len, mtime, sha256) reads &gt;= 400 ms apart + standalone &lt;!-- END_OF_REPORT --&gt; sentinel (or 5 s grace timeout).
+  </detail>
+  <detail ref="R-UI-V2">
+    M-DIFF enforces Bank A left / Bank B right across rollbacks, SHA-256 verification before CRLF-&gt;LF normalization, bounded Myers/LCS (2M comps / 2000 lines / 256 KiB), fail-closed secret + witness scrubbing, and cached public-golden fuel deltas (a_mismatches/b_mismatches).
+    Sensitive new GETs (/api/diff, /api/dot-inbox, /api/report) require X-SpecBank-Token header (+ matching Origin and Sec-Fetch-Site == same-origin if present), strictly read-only load_readonly, and reject duplicate/unknown query params.
+    GET /api/report is allowlist-built (&lt;= 64 KiB, zero host paths, zero CSRF token) with Content-Disposition only on HTTP 200; POST /api/stage keeps v1 dir + adds scrubbed prompt_md and relative pack_rel.
+  </detail>
+  <detail ref="R-INTEG">
+    Zero edits to upstream ru-marketplace-mcp or humanizer-ru repos and zero hardcoded personal paths anywhere in spec-bank.
+    Flagship custom pilot custom-pilots/ru-unit-shrinkflation (48 B header + 8*span_count B Unicode scalar spans, max_in=65536) mirrors unit_price.py (40 units, 3 multipack forms, 7 false-positive guards, 28 invisibles).
+    integrations/ru_marketplace (COMPARE_SPECBANK=off|shadow|verified) and integrations/humanizer_ru (HUMANIZER_SPECBANK=off|shadow|verified, 5-char narrow prose subset only) default to off with transparent pure-Python fallback.
+  </detail>
+</details>

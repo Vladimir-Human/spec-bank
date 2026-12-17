@@ -1,0 +1,54 @@
+{
+  "name": "SpecBank (Rust + LLVM Clang 20 + Python 3 + Node.js 24)",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": "..",
+    "target": "dev"
+  },
+  "remoteUser": "specbank",
+  "updateRemoteUserUID": true,
+  "hostRequirements": {
+    "cpus": 2,
+    "memory": "4gb",
+    "storage": "16gb"
+  },
+  "containerEnv": {
+    "SPECBANK_CLANG": "/usr/lib/llvm-20/bin/clang",
+    "PYTHONUTF8": "1",
+    "CARGO_TERM_COLOR": "always"
+  },
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/specbank/.cargo/bin",
+    "PYTHONPATH": "${containerWorkspaceFolder}/sdk/python",
+    "SPECBANK_BIN": "${containerWorkspaceFolder}/target/release/specbank",
+    "SPECBANK_FFI_DLL": "${containerWorkspaceFolder}/target/release/libspecbank_ffi.so",
+    "SPECBANK_NODE_SDK": "${containerWorkspaceFolder}/sdk/node/specbank.mjs"
+  },
+  "portsAttributes": {
+    "7317": {
+      "label": "SpecBank Mission Control UI (loopback-only; do not port-forward)",
+      "onAutoForward": "ignore"
+    }
+  },
+  "postCreateCommand": "cargo build --release --workspace --locked && /usr/lib/llvm-20/bin/clang --version && /usr/lib/llvm-20/bin/wasm-ld --version && ./target/release/specbank --version",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "llvm-vs-code-extensions.vscode-clangd",
+        "ms-python.python",
+        "tamasfe.even-better-toml"
+      ],
+      "settings": {
+        "clangd.path": "/usr/lib/llvm-20/bin/clangd",
+        "rust-analyzer.check.command": "clippy",
+        "rust-analyzer.check.allTargets": true,
+        "editor.formatOnSave": true,
+        "[rust]": {
+          "editor.defaultFormatter": "rust-lang.rust-analyzer"
+        },
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  }
+}

@@ -1,0 +1,593 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install LLVM clang-20 and lld-20 (Ubuntu)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release
+          LLVM_FPR="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+          GPG_TMP="$(mktemp -d)"
+          chmod 700 "$GPG_TMP"
+          trap 'rm -rf "$GPG_TMP"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$GPG_TMP/llvm.asc"
+          GNUPGHOME="$GPG_TMP" gpg --batch --import "$GPG_TMP/llvm.asc"
+          got_fprs="$(GNUPGHOME="$GPG_TMP" gpg --batch --list-keys --with-colons | awk -F: '$1 == "pub" { want=1; next } want && $1 == "fpr" { print $10; want=0 }')"
+          test "${got_fprs}" = "${LLVM_FPR}"
+          GNUPGHOME="$GPG_TMP" gpg --batch --export "${LLVM_FPR}" | sudo tee /usr/share/keyrings/llvm-snapshot.gpg > /dev/null
+          sudo chmod 0644 /usr/share/keyrings/llvm-snapshot.gpg
+          rm -rf "$GPG_TMP"
+          trap - EXIT
+          echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-20.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20
+          /usr/lib/llvm-20/bin/clang --version
+          /usr/lib/llvm-20/bin/wasm-ld --version
+          echo "SPECBANK_CLANG=/usr/lib/llvm-20/bin/clang" >> "$GITHUB_ENV"
+
+      - name: Verify LLVM clang >= 20 and lld (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clang = 'C:\Program Files\LLVM\bin\clang.exe'
+          $wasmLd = 'C:\Program Files\LLVM\bin\wasm-ld.exe'
+          $ok = $false
+          if ((Test-Path -LiteralPath $clang) -and (Test-Path -LiteralPath $wasmLd)) {
+            $verLine = (& $clang --version | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Found preinstalled: $verLine"
+              if ($verLine -match 'clang version (\d+)\.' -and ([int]$Matches[1] -ge 20)) {
+                $ok = $true
+              }
+            }
+          }
+          if (-not $ok) {
+            throw "Preinstalled LLVM clang >= 20 + wasm-ld not found at C:\Program Files\LLVM\bin (refusing unpinned package-manager download in CI)"
+          }
+          if (-not ((Test-Path -LiteralPath $clang) -and (Test-Path -LiteralPath $wasmLd))) {
+            throw "LLVM clang >= 20 + wasm-ld not found at C:\Program Files\LLVM\bin"
+          }
+          $finalVer = (& $clang --version)
+          if ($LASTEXITCODE -ne 0) { throw "clang --version failed with exit code $LASTEXITCODE" }
+          $finalVer
+          $firstLine = ($finalVer | Select-Object -First 1)
+          if (-not ($firstLine -match 'clang version (\d+)\.' -and ([int]$Matches[1] -ge 20))) {
+            throw "Installed clang version is below 20: $firstLine"
+          }
+          & $wasmLd --version
+          if ($LASTEXITCODE -ne 0) { throw "wasm-ld --version failed with exit code $LASTEXITCODE" }
+          "SPECBANK_CLANG=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build release workspace (specbank + specbank-ffi)
+        run: cargo build --workspace --release --locked
+
+      - name: Run Rust workspace tests (release, zero ignored)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(cargo test --workspace --release --locked 2>&1 | tee /dev/stderr)"
+          if grep -Eq 'test result:.* ([1-9][0-9]*) ignored' <<< "$out"; then
+            echo "ERROR: ignored Rust tests detected" >&2
+            exit 1
+          fi
+
+      - name: Verify C11 SbEvalMeta ABI header layout (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$SPECBANK_CLANG" -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_c_layout.c -o /tmp/sb_ffi_c_layout
+          /tmp/sb_ffi_c_layout
+          rm -f /tmp/sb_ffi_c_layout
+
+      - name: Verify C11 SbEvalMeta ABI header layout (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outExe = Join-Path $env:RUNNER_TEMP 'sb_ffi_c_layout.exe'
+          & $env:SPECBANK_CLANG -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_c_layout.c -o $outExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $outExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath $outExe -Force -ErrorAction SilentlyContinue
+
+      - name: Run Python SDK test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -X utf8 tests/sdk_python.py
+
+      - name: Run Node.js 24 SDK test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tests/sdk_node.mjs
+
+      - name: Run integrations & custom pilot test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -X utf8 tests/integrations_test.py
+
+      - name: Installed-archive smoke test (real archive pack + extract, spaced path, verify --quick, zero-compiler SDKs)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -X utf8 - <<'PY'
+          import json, os, shutil, subprocess, sys, tarfile, tempfile, zipfile
+          from pathlib import Path
+
+          repo = Path.cwd()
+          is_win = sys.platform == "win32"
+          exe_name = "specbank.exe" if is_win else "specbank"
+          lib_name = "specbank_ffi.dll" if is_win else ("libspecbank_ffi.dylib" if sys.platform == "darwin" else "libspecbank_ffi.so")
+          root_name = "specbank-v0.2.0-smoke"
+
+          with tempfile.TemporaryDirectory(prefix="sb archive smoke ") as td:
+              stage = Path(td) / "stage" / root_name
+              (stage / "bin").mkdir(parents=True)
+              (stage / "lib").mkdir(parents=True)
+              (stage / "include").mkdir(parents=True)
+              shutil.copy2(repo / "target" / "release" / exe_name, stage / "bin" / exe_name)
+              shutil.copy2(repo / "target" / "release" / lib_name, stage / "lib" / lib_name)
+              if is_win:
+                  shutil.copy2(repo / "target" / "release" / "specbank_ffi.dll.lib", stage / "lib" / "specbank_ffi.dll.lib")
+              else:
+                  os.chmod(stage / "bin" / exe_name, 0o755)
+                  os.chmod(stage / "lib" / lib_name, 0o755)
+              shutil.copy2(repo / "include" / "specbank_embed.h", stage / "include" / "specbank_embed.h")
+              shutil.copy2(repo / "include" / "slot_abi.h", stage / "include" / "slot_abi.h")
+              shutil.copytree(repo / "sdk", stage / "sdk", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+              shutil.copytree(repo / "pilots", stage / "pilots", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+              shutil.copytree(repo / "fixtures", stage / "fixtures", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+              shutil.copy2(repo / "LICENSE", stage / "LICENSE")
+              shutil.copy2(repo / "THIRD_PARTY_NOTICES.md", stage / "THIRD_PARTY_NOTICES.md")
+              shutil.copy2(repo / "README.md", stage / "README.md")
+
+              # Pack a real release archive and extract it into a spaced directory outside checkout
+              extract_parent = Path(td) / "installed spaced dir"
+              extract_parent.mkdir()
+              if is_win:
+                  arch = Path(td) / f"{root_name}.zip"
+                  with zipfile.ZipFile(arch, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                      for f in sorted(stage.rglob("*")):
+                          if f.is_file():
+                              zf.write(f, f.relative_to(stage.parent))
+                  with zipfile.ZipFile(arch, "r") as zf:
+                      zf.extractall(extract_parent)
+              else:
+                  arch = Path(td) / f"{root_name}.tar.gz"
+                  with tarfile.open(arch, "w:gz") as tf:
+                      tf.add(stage, arcname=root_name)
+                  with tarfile.open(arch, "r:gz") as tf:
+                      tf.extractall(extract_parent, filter="data")
+
+              bundle = extract_parent / root_name
+              sb = str(bundle / "bin" / exe_name)
+              state_dir = Path(td) / "state dir"
+              work_dir = Path(td) / "outside cwd"
+              work_dir.mkdir()
+
+              def run_cli(*args, env=None, expect_rc=0):
+                  r = subprocess.run([sb, *args], cwd=str(work_dir), env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+                  assert r.returncode == expect_rc, f"cmd={args} rc={r.returncode} want={expect_rc}\nstdout={r.stdout}\nstderr={r.stderr}"
+                  return r
+
+              v = run_cli("--version")
+              assert v.stdout.strip().startswith("specbank "), v.stdout
+
+              run_cli("--state", str(state_dir), "init", "ru-price-normalizer", "--from", "good", "--json")
+              ev1 = json.loads(run_cli("--state", str(state_dir), "eval", "ru-price-normalizer", "--utf8", "299.90 ₽", "--json").stdout)
+              assert ev1["ok"] is True and ev1["decoded"]["price_kop"] == 29990, ev1
+
+              atk = run_cli("--state", str(state_dir), "attack", "ru-price-normalizer", "mem_grow", "--json", expect_rc=1)
+              atk_j = json.loads(atk.stdout)
+              assert atk_j["ok"] is False and atk_j.get("rejected") is True, atk_j
+
+              run_cli("--state", str(state_dir), "fault", "ru-price-normalizer", "--json")
+              run_cli("--state", str(state_dir), "rollback", "ru-price-normalizer", "--json")
+
+              # Verify `specbank verify --quick` works out of the box from an extracted release archive
+              vq = json.loads(run_cli("--state", str(Path(td) / "verify state"), "verify", "--quick", "--json").stdout)
+              assert vq.get("ok") is True and vq.get("web_no_innerhtml_ok") is True, vq
+
+              # Resolve Node before stripping compiler directories from PATH (e.g. /usr/bin on Linux)
+              node_bin = shutil.which("node")
+              assert node_bin, "node executable not found on PATH"
+
+              # Strip compiler env & PATH for read-only eval + Python FFI + Node IPC checks
+              no_cc_env = os.environ.copy()
+              no_cc_env.pop("SPECBANK_CLANG", None)
+              clean_dirs = []
+              for d in no_cc_env.get("PATH", "").split(os.pathsep):
+                  if not d:
+                      continue
+                  dp = Path(d)
+                  if "llvm" in d.lower():
+                      continue
+                  if any((dp / nm).exists() for nm in ("clang", "clang.exe", "clang-20", "clang-21", "clang-22")):
+                      continue
+                  clean_dirs.append(d)
+              no_cc_env["PATH"] = os.pathsep.join(clean_dirs)
+              assert shutil.which("clang", path=no_cc_env["PATH"]) is None, "clang still reachable on compiler-free PATH"
+
+              ev2 = json.loads(run_cli("--state", str(state_dir), "eval", "ru-price-normalizer", "--utf8", "299.90 ₽", "--warm", "--json", env=no_cc_env).stdout)
+              assert ev2["ok"] is True and ev2["meta"]["used_warm"] is True and ev2["decoded"]["price_kop"] == 29990, ev2
+
+              # Python FFI from extracted archive sibling layout (args passed via sys.argv)
+              py_env = no_cc_env.copy()
+              py_env["PYTHONPATH"] = str(bundle / "sdk" / "python")
+              py_code = (
+                  "import sys; from specbank import SpecBank; "
+                  "sb = SpecBank(root=sys.argv[1], state=sys.argv[2], transport='ffi'); "
+                  "r = sb.eval('ru-price-normalizer', '299.90 ₽'); "
+                  "assert r.ok and r.decode()['price_kop'] == 29990; "
+                  "sb.close(); print('ARCHIVE_PY_FFI_OK')"
+              )
+              py_res = subprocess.run(
+                  [sys.executable, "-X", "utf8", "-c", py_code, str(bundle), str(state_dir)],
+                  cwd=str(work_dir),
+                  env=py_env,
+                  capture_output=True,
+                  text=True,
+                  timeout=60,
+              )
+              assert py_res.returncode == 0 and "ARCHIVE_PY_FFI_OK" in py_res.stdout, f"py failed: {py_res.stdout}\n{py_res.stderr}"
+
+              # Node IPC from extracted archive sibling layout (args passed via process.argv)
+              node_code = (
+                  "const { SpecBank } = await import(process.argv[1]); "
+                  "const sb = await SpecBank.open({ root: process.argv[2], state: process.argv[3] }); "
+                  "try { "
+                  "  const r = await sb.eval('ru-price-normalizer', '299.90 ₽'); "
+                  "  if (!r.ok || r.decode().price_kop !== 29990n) throw new Error('bad node eval'); "
+                  "  console.log('ARCHIVE_NODE_IPC_OK'); "
+                  "} finally { await sb.close(); }"
+              )
+              node_res = subprocess.run(
+                  [node_bin, "--input-type=module", "-e", node_code, (bundle / "sdk" / "node" / "specbank.mjs").as_uri(), str(bundle), str(state_dir)],
+                  cwd=str(work_dir),
+                  env=no_cc_env,
+                  capture_output=True,
+                  text=True,
+                  timeout=60,
+              )
+              assert node_res.returncode == 0 and "ARCHIVE_NODE_IPC_OK" in node_res.stdout, f"node failed: {node_res.stdout}\n{node_res.stderr}"
+              print("INSTALLED_ARCHIVE_SMOKE_PASS")
+          PY
+
+      - name: Release hygiene gate (secrets, personal paths, version parity)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -X utf8 - <<'PY'
+          import json, re, tomllib
+          from pathlib import Path
+
+          repo = Path.cwd()
+          root_ver = tomllib.loads((repo / "Cargo.toml").read_text("utf-8"))["package"]["version"]
+          ffi_ver = tomllib.loads((repo / "crates/specbank-ffi/Cargo.toml").read_text("utf-8"))["package"]["version"]
+          py_ver = tomllib.loads((repo / "sdk/python/pyproject.toml").read_text("utf-8"))["project"]["version"]
+          node_ver = json.loads((repo / "sdk/node/package.json").read_text("utf-8"))["version"]
+          assert root_ver == ffi_ver == py_ver == node_ver, (root_ver, ffi_ver, py_ver, node_ver)
+
+          changelog = (repo / "CHANGELOG.md").read_text("utf-8")
+          m = re.search(
+              r"^##\s+(?:\[([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\]|([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?))(?:\s|$)",
+              changelog,
+              re.M,
+          )
+          top_ver = (m.group(1) or m.group(2)) if m else None
+          assert top_ver == root_ver, f"CHANGELOG top version {top_ver!r} mismatch vs Cargo.toml {root_ver!r}"
+
+          secret_re = re.compile(
+              "|".join([
+                  "AK" + "IA[0-9A-Z]{16}",
+                  "BEGIN " + "[A-Z ]*PRIVATE KEY",
+                  "gh" + "p_[A-Za-z0-9]",
+                  "github_" + "pat_[A-Za-z0-9]",
+                  "AIza" + "Sy",
+                  "sk" + "-[A-Za-z0-9_-]{16}",
+                  "ey" + "J[A-Za-z0-9_-]+\\.eyJ",
+              ])
+          )
+          priv_re = re.compile(
+              r"(?:[A-Za-z]:[/\\]Users[/\\]|/Users/|/home/)(?!alice\b|bob\b|user\b|Jane\b|example\b|specbank\b|runner\b|x\b)[^/\\\s<>\"']+[/\\](?:AppData|Desktop|Documents|Downloads|\.(?:cargo|rustup|config|ssh|aws|local))",
+              re.I,
+          )
+          skip_dirs = {".git", "target", "state", "__pycache__", "node_modules", ".tmp"}
+          for p in repo.rglob("*"):
+              if any(part in skip_dirs for part in p.parts) or not p.is_file():
+                  continue
+              if p.suffix.lower() in {".png", ".jpg", ".wasm", ".bin", ".exe", ".dll", ".so", ".dylib", ".pyc"}:
+                  continue
+              rel = p.relative_to(repo).as_posix()
+              for lineno, line in enumerate(p.read_text("utf-8", errors="ignore").splitlines(), 1):
+                  if secret_re.search(line):
+                      raise AssertionError(f"HYGIENE_RULE_SECRET matched at {rel}:{lineno}")
+                  if priv_re.search(line):
+                      raise AssertionError(f"HYGIENE_RULE_PRIVPATH matched at {rel}:{lineno}")
+          print(f"HYGIENE_GATE_PASS version={root_ver}")
+          PY
+
+  docker-smoke:
+    name: Docker Runtime Smoke (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Simulate restrictive umask 077 checkout on copied payload files
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod -R go-rwx include sdk pilots fixtures LICENSE THIRD_PARTY_NOTICES.md README.md
+
+      - name: Build default runtime stage image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -t specbank:ci-smoke .
+
+      - name: Verify entrypoint --version matches Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_ver="$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text("utf-8"))["package"]["version"])')"
+          ver_out="$(docker run --rm specbank:ci-smoke --version)"
+          echo "docker --version: ${ver_out}"
+          [[ "${ver_out}" == "specbank ${expected_ver}"* ]]
+
+      - name: Verify non-root UID 1000 permissions, root-owned payload, SDK reads & live eval
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash specbank:ci-smoke -euo pipefail -c '
+            test "$(id -u)" = "1000"
+            test "$(id -g)" = "1000"
+
+            # Assert root:root (0:0) ownership on binaries, FFI lib, headers & SDKs
+            test "$(stat -c "%u:%g" /opt/specbank/bin/specbank)" = "0:0"
+            test "$(stat -c "%u:%g" /opt/specbank/lib/libspecbank_ffi.so)" = "0:0"
+            test "$(stat -c "%u:%g" /opt/specbank/include/specbank_embed.h)" = "0:0"
+            test "$(stat -c "%u:%g" /opt/specbank/include/slot_abi.h)" = "0:0"
+            test "$(stat -c "%u:%g" /opt/specbank/sdk/python/specbank/client.py)" = "0:0"
+            test "$(stat -c "%u:%g" /opt/specbank/sdk/node/specbank.mjs)" = "0:0"
+
+            # Assert UID 1000 CANNOT write /opt/specbank/bin/specbank, libspecbank_ffi.so, or /opt/specbank/bin
+            test ! -w /opt/specbank/bin/specbank
+            test ! -w /opt/specbank/lib/libspecbank_ffi.so
+            if ( : >> /opt/specbank/bin/specbank ) 2>/dev/null; then
+              echo "FAIL: UID 1000 opened /opt/specbank/bin/specbank for writing" >&2
+              exit 1
+            fi
+            if touch /opt/specbank/bin/.ci-write-probe 2>/dev/null; then
+              echo "FAIL: UID 1000 wrote inside /opt/specbank/bin" >&2
+              exit 1
+            fi
+
+            # Assert UID 1000 CAN read Python/Node SDKs, C headers, pilots, fixtures & notices (proves umask 077 fix)
+            head -c 1 \
+              /opt/specbank/sdk/python/specbank/__init__.py \
+              /opt/specbank/sdk/python/specbank/client.py \
+              /opt/specbank/sdk/python/specbank/_ffi.py \
+              /opt/specbank/sdk/python/specbank/_wire.py \
+              /opt/specbank/sdk/node/specbank.mjs \
+              /opt/specbank/include/specbank_embed.h \
+              /opt/specbank/include/slot_abi.h \
+              /opt/specbank/pilots/ru-price-normalizer/spec.json \
+              /opt/specbank/fixtures/evil/mem_grow.wat \
+              /opt/specbank/LICENSE \
+              /opt/specbank/THIRD_PARTY_NOTICES.md \
+              /opt/specbank/README.md >/dev/null
+
+            # Assert UID 1000 CAN write /opt/specbank/state and /workspace (separate lines so set -e catches touch failures!)
+            touch /opt/specbank/state/.ci-write-probe
+            rm -f /opt/specbank/state/.ci-write-probe
+            touch /workspace/.ci-write-probe
+            rm -f /workspace/.ci-write-probe
+
+            # End-to-end live check inside container: init + Python FFI + Node IPC using container ENV defaults
+            /opt/specbank/bin/specbank --state /opt/specbank/state --json init ru-price-normalizer --from good >/dev/null
+            python3 -c "from specbank import SpecBank; sb = SpecBank(root=\"/opt/specbank\", state=\"/opt/specbank/state\", transport=\"ffi\"); r = sb.eval(\"ru-price-normalizer\", \"299.90 ₽\"); assert r.ok and r.decode()[\"price_kop\"] == 29990; sb.close(); print(\"DOCKER_PY_FFI_OK\")"
+            node --input-type=module -e "const { SpecBank } = await import(process.env.SPECBANK_NODE_SDK); const sb = await SpecBank.open({ root: \"/opt/specbank\", state: \"/opt/specbank/state\" }); try { const r = await sb.eval(\"ru-price-normalizer\", \"299.90 ₽\"); if (!r.ok || r.decode().price_kop !== 29990n) process.exit(1); console.log(\"DOCKER_NODE_IPC_OK\"); } finally { await sb.close(); }"
+            echo "DOCKER_SMOKE_PASS"
+          '
+
+  installer-smoke:
+    name: Installer Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Smoke-test scripts/install.sh (syntax, --help, unmarked non-empty dir refusal)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/install.sh
+
+          help_out="$(bash scripts/install.sh --help)"
+          grep -Fq -- '--version' <<< "${help_out}"
+          grep -Fq -- '--prefix' <<< "${help_out}"
+
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          unmarked="${tmp_dir}/unmarked dir"
+          mkdir -p "${unmarked}"
+          printf 'keep-me\n' > "${unmarked}/user-data.txt"
+
+          set +e
+          refusal_out="$(bash scripts/install.sh --version v0.2.0 --prefix "${unmarked}" 2>&1)"
+          refusal_rc=$?
+          set -e
+          echo "install.sh unmarked refusal (rc=${refusal_rc}): ${refusal_out}"
+          test "${refusal_rc}" -ne 0
+          grep -Fq '.specbank-install.json' <<< "${refusal_out}"
+          test "$(cat "${unmarked}/user-data.txt")" = "keep-me"
+          test ! -e "${unmarked}/bin"
+          test ! -e "${unmarked}/.specbank-install.json"
+
+          # Offline pre-network validation red-checks (bad SemVer tag, '..' segment) — assert exact validation diagnostics!
+          set +e
+          bad_ver_out="$(bash scripts/install.sh --version v01.0.0 --prefix "${tmp_dir}/clean" 2>&1)"
+          bad_ver_rc=$?
+          dotdot_out="$(bash scripts/install.sh --version v0.2.0 --prefix "${tmp_dir}/a/../b" 2>&1)"
+          dotdot_rc=$?
+          set -e
+          test "${bad_ver_rc}" -ne 0
+          grep -Fq 'invalid release tag' <<< "${bad_ver_out}"
+          test ! -e "${tmp_dir}/clean"
+          test "${dotdot_rc}" -ne 0
+          grep -Fq 'refusing parent-directory segment' <<< "${dotdot_out}"
+          echo "INSTALLER_SMOKE_LINUX_PASS"
+
+      - name: Smoke-test scripts/install.ps1 (AST parse, -Help, unmarked non-empty dir refusal)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptPath = (Resolve-Path -LiteralPath 'scripts/install.ps1').Path
+
+          # 1. PowerShell AST parser check (zero syntax errors)
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count -gt 0) {
+            $msg = ($errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }) -join "`n"
+            throw "PowerShell syntax errors in scripts/install.ps1:`n$msg"
+          }
+          Write-Host "PowerShell AST parse OK ($($tokens.Count) tokens, 0 errors)"
+
+          # 2. -Help check
+          $helpOut = & pwsh -NoProfile -NonInteractive -File $scriptPath -Help 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Help failed with exit code $LASTEXITCODE`n$helpOut" }
+          if ($helpOut -notmatch '-Version' -or $helpOut -notmatch '-Prefix') {
+            throw "install.ps1 -Help output missing expected flags:`n$helpOut"
+          }
+
+          # 3. Unmarked non-empty directory refusal (pre-network, zero mutation)
+          $tmpDir = Join-Path $env:RUNNER_TEMP ('sb-inst-smoke-' + [guid]::NewGuid().ToString('N'))
+          $unmarked = Join-Path $tmpDir 'unmarked dir'
+          New-Item -ItemType Directory -Path $unmarked -Force | Out-Null
+          try {
+            $userFile = Join-Path $unmarked 'user-data.txt'
+            Set-Content -LiteralPath $userFile -Value 'keep-me' -NoNewline -Encoding utf8
+
+            $ErrorActionPreference = 'Continue'
+            $refusalOut = & pwsh -NoProfile -NonInteractive -File $scriptPath -Version v0.2.0 -Prefix $unmarked 2>&1 | Out-String
+            $refusalRc = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+
+            Write-Host "install.ps1 unmarked refusal (rc=$refusalRc): $refusalOut"
+            if ($refusalRc -eq 0) { throw "install.ps1 MUST refuse unmarked non-empty directory" }
+            if ($refusalOut -notmatch '\.specbank-install\.json') {
+              throw "install.ps1 refusal output did not mention .specbank-install.json:`n$refusalOut"
+            }
+            if ((Get-Content -LiteralPath $userFile -Raw) -ne 'keep-me') {
+              throw "install.ps1 modified user file in refused directory"
+            }
+            if ((Test-Path -LiteralPath (Join-Path $unmarked 'bin')) -or (Test-Path -LiteralPath (Join-Path $unmarked '.specbank-install.json'))) {
+              throw "install.ps1 left artifacts in refused directory"
+            }
+
+            # 4. Offline pre-network validation red-checks (bad SemVer tag, '..' segment) — assert exact validation diagnostics!
+            $ErrorActionPreference = 'Continue'
+            $badVerOut = & pwsh -NoProfile -NonInteractive -File $scriptPath -Version 'v01.0.0' -Prefix (Join-Path $tmpDir 'clean') 2>&1 | Out-String
+            $badVerRc = $LASTEXITCODE
+            $dotDotOut = & pwsh -NoProfile -NonInteractive -File $scriptPath -Version 'v0.2.0' -Prefix (Join-Path $tmpDir 'a\..\b') 2>&1 | Out-String
+            $dotDotRc = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            if ($badVerRc -eq 0) { throw "install.ps1 MUST reject leading-zero tag v01.0.0" }
+            if ($badVerOut -notmatch 'invalid release tag') {
+              throw "install.ps1 bad-version refusal missing expected validation diagnostic:`n$badVerOut"
+            }
+            if (Test-Path -LiteralPath (Join-Path $tmpDir 'clean')) {
+              throw "install.ps1 created prefix directory despite invalid release tag"
+            }
+            if ($dotDotRc -eq 0) { throw "install.ps1 MUST reject '..' segment in -Prefix" }
+            if ($dotDotOut -notmatch 'refusing parent-directory segment') {
+              throw "install.ps1 parent-segment refusal missing expected validation diagnostic:`n$dotDotOut"
+            }
+            Write-Host "INSTALLER_SMOKE_WINDOWS_PASS"
+          } finally {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          # Clear stale non-zero $LASTEXITCODE from verified negative checks so GitHub Actions exits 0 cleanly.
+          exit 0

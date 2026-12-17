@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<verification project="specbank" method="verify.mjs: cargo build --release (bin + specbank-ffi), cargo test --release, tests/sdk_python.py, tests/sdk_node.mjs, tests/integrations_test.py, specbank verify --json, Node v24 V8 second-engine WASM parity, 3-impl Rust/Python/Node golden parity, static R-SEC-UI zero-innerHTML check, optional --ui Playwright E2E, and GRACE trace to .grace/evidence/{evidence.json,latest.json,history.jsonl,runtime.log}">
+  <entry id="V-M-CORE" module="M-ERROR,M-ABI,M-EXEC,M-AUDIT,M-COMPILER,M-FIXTURES" file="src/error.rs,src/abi.rs,src/exec.rs,src/audit.rs,src/compiler.rs,include/slot_abi.h">
+    <test file="tests/core.rs" title="error_codes_wire_names_and_exit_codes" requirements="R-FAILCLOSED.exit3" />
+    <test file="tests/core.rs" title="r_abi_header_constants_match_rust" requirements="R-ABI.exports9" />
+    <test file="tests/core.rs" title="r_build_fixed_argv" requirements="R-BUILD.fixed-argv, R-BUILD.pinned-features" />
+    <test file="tests/core.rs" title="r_build_repro_and_good_slot_passes_g0" requirements="R-ABI.exports9, R-ABI.buffers-above-sp, R-BUILD.repro-hash, R-BUILD.pinned-features, R-SEC-G0.no-deserialize, R-SEC-G0.caps-derived" />
+    <test file="tests/core.rs" title="r_sec_g0_expected_sha_mismatch" requirements="R-SEC-G0.same-buffer, R-SEC-G0.no-deserialize" />
+    <test file="tests/core.rs" title="r_exec_fresh_matches_expected_and_fuel_is_deterministic" requirements="R-SEC-G0.store-limits, R-FUEL.deterministic" />
+    <test file="tests/core.rs" title="r_stateless_warm_equals_fresh_for_pure_slot" requirements="R-STATELESS.w-fwd-eq-f" />
+    <test file="tests/core.rs" title="r_stateless_state_leak_fixture_diverges_in_warm_mode" requirements="R-STATELESS.w-fwd-eq-f" />
+    <test file="tests/core.rs" title="r_abi_probe_minus100" requirements="R-ABI.probe-minus100" />
+    <test file="tests/core.rs" title="r_traps_fixtures_classified" requirements="R-FUEL.exhaust-classified, R-TRAPS.loop, R-TRAPS.oob, R-TRAPS.div0" />
+    <test file="tests/core.rs" title="r_fuel_epoch_wall_cap_interrupts" requirements="R-FUEL.exhaust-classified" />
+    <test file="tests/core.rs" title="r_abi_violations_detected" requirements="R-ABI.host-bounds, R-ABI.out-tail-canary, R-ABI.in-immutable" />
+    <test file="tests/core.rs" title="r_pure_evil_wat_fixtures_rejected_exactly" requirements="R-ABI.exports9, R-PURE.no-imports, R-PURE.no-start, R-PURE.mem-16-fixed, R-PURE.no-grow, R-PURE.no-float, R-PURE.no-indirect, R-PURE.one-mut-global, R-PURE.no-recursion, R-PURE.size-limits, R-SEC-G0.features-shared" />
+    <test file="tests/core.rs" title="r_pure_good_template_passes" requirements="R-SEC-G0.same-buffer, R-SEC-G0.features-shared, R-SEC-G0.caps-derived" />
+    <test file="tests/core.rs" title="r_pure_synthetic_negatives" requirements="R-PURE.mem-16-fixed, R-PURE.no-indirect, R-PURE.one-mut-global, R-PURE.no-recursion, R-PURE.size-limits, R-PURE.data-above-sp" />
+    <test file="tests/core.rs" title="r_abi_g0b_geometry_probe" requirements="R-ABI.buffers-above-sp, R-SEC-G0.store-limits" />
+    <test file="tests/core.rs" title="r_sec_cc_evil_c_fixtures_rejected" requirements="R-SEC-CC.lint-include, R-SEC-CC.lint-embed, R-SEC-CC.lint-asm-incbin, R-SEC-CC.lint-trigraph-digraph-splice, R-SEC-CC.lint-macro-include, R-SEC-CC.lint-paste, R-SEC-CC.lint-comment-directive, R-SEC-CC.lint-file-macros" />
+    <test file="tests/core.rs" title="r_sec_cc_pp_rescan_rejects_paste_on_its_own" requirements="R-SEC-CC.pp-rescan" />
+    <test file="tests/core.rs" title="r_sec_cc_lint_cases" requirements="R-SEC-CC.lint-include, R-SEC-CC.lint-embed, R-SEC-CC.lint-asm-incbin, R-SEC-CC.lint-trigraph-digraph-splice, R-SEC-CC.lint-macro-include, R-SEC-CC.lint-paste, R-SEC-CC.lint-comment-directive, R-SEC-CC.lint-file-macros" />
+    <test file="tests/core.rs" title="r_sec_cc_env_clear_blocks_ccc_override" requirements="R-SEC-CC.env-clear" />
+    <test file="tests/core.rs" title="r_sec_cc_deps_exact" requirements="R-SEC-CC.deps-exact" />
+    <test file="tests/core.rs" title="r_sec_cc_stderr_redacted" requirements="R-SEC-CC.stderr-redacted" />
+    <test file="tests/core.rs" title="r_sec_cc_timeout_kills" requirements="R-SEC-CC.timeout" />
+    <test file="tests/core.rs" title="r_sec_g0_no_deserialize_store_limits_and_features_direct" requirements="R-SEC-G0.no-deserialize, R-SEC-G0.store-limits, R-SEC-G0.features-shared, R-PURE.size-limits, R-PURE.data-above-sp" />
+    <test file="tests/core.rs" title="r_sec_cc_builtin_file_double_bracket_and_modern_sk_redaction" requirements="R-SEC-CC.lint-asm-incbin, R-SEC-CC.lint-file-macros, R-SEC-CC.stderr-redacted, R-SEC-ROLES.scrub-fail-closed" />
+  </entry>
+
+  <entry id="V-M-BANK" module="M-FSX,M-LEDGER,M-BANK,M-WITNESS" file="src/fsx.rs,src/ledger.rs,src/bank.rs,src/witness.rs">
+    <test file="tests/bank.rs" title="fsx_valid_name_accepts_host_names_and_rejects_bad_and_device_names" requirements="R-SEC-FS.host-names" />
+    <test file="tests/bank.rs" title="fsx_atomic_write_replaces_cleanly_and_rejects_bad_names" requirements="R-SEC-FS.atomic-write" />
+    <test file="tests/bank.rs" title="fsx_windows_ntfs_junction_reparse_point_rejected_fail_closed" requirements="R-SEC-FS.no-reparse" />
+    <test file="tests/bank.rs" title="fsx_lock_pilot_is_exclusive_persistent_zero_byte_and_os_locked" requirements="R-SEC-FS.try-lock" />
+    <test file="tests/bank.rs" title="ledger_hash_chain_verify_tamper_gen_monotonic_and_torn_tail_repair" requirements="R-SEC-LEDGER.hash-chain, R-SEC-LEDGER.gen-strict, R-GEN.monotonic, R-LEDGER.append-only, R-LEDGER.torn-tail-fail-closed, R-FAILCLOSED.chain-break" />
+    <test file="tests/bank.rs" title="bank_full_lifecycle_cas_quarantine_crash_recover_tamper_and_rcu_eval" requirements="R-SEC-ROLES.binding-cas, R-SEC-ROLES.attempts-3, R-SEC-ROLES.cycle-quarantine, R-SEC-LEDGER.content-addressed, R-SEC-LEDGER.rehash-before-load, R-CANARY.sample-gen, R-GEN.never-reused, R-LEDGER.crash-recover, R-FAILCLOSED.sha-both" />
+    <test file="tests/bank.rs" title="witness_hit_promotes_one_redacts_receipt_quarantines_and_rolls_back" requirements="R-SEC-ROLES.witness-summary-only, R-GOLDEN.promoted-permanent, R-WITNESS.promote-one, R-WITNESS.rollback-on-hit" />
+    <test file="tests/bank.rs" title="witness_hit_without_valid_standby_sets_degraded_needs_heal_and_exits_3" requirements="R-WITNESS.both-fail-degraded" />
+    <test file="tests/bank.rs" title="witness_both_banks_faulty_refuses_rollback_sets_degraded_needs_heal_exit_3" requirements="R-WITNESS.both-fail-degraded" />
+  </entry>
+
+  <entry id="V-M-GATES" module="M-SCHEMA,M-ORACLE,M-DOCTOR" file="src/schema.rs,src/oracle.rs,src/doctor.rs">
+    <test file="tests/gates.rs" title="schema_wire_formats_fingerprint_hex_cap_and_prompt_template" requirements="R-RECEIPT.schema, R-RECEIPT.fingerprint" />
+    <test file="tests/gates.rs" title="ddmin_shrinker_respects_budget_shrinks_to_minimal_and_tests_empty_input" requirements="R-RECEIPT.one-shrunk-counterexample" />
+    <test file="tests/gates.rs" title="diff_replay_check_and_shuffled_order_unit_checks" requirements="R-STATELESS.w-fwd-eq-f, R-STATELESS.w-rev-eq-f, R-STATELESS.w-shuf-eq-f" />
+    <test file="tests/gates.rs" title="dot_reply_parser_accepts_valid_and_line_ranges_and_rejects_malformed" requirements="R-SEC-ROLES.doctor-one-file" />
+    <test file="tests/gates.rs" title="scrub_home_rewrite_secrets_and_witness_firewall_needles_including_trailing_quote" requirements="R-SEC-ROLES.hidden-never-staged, R-SEC-ROLES.scrub-fail-closed" />
+    <test file="tests/gates.rs" title="funnel_g0_to_g3_accepts_good_and_catches_g1_g2_state_leak_g2_contract_and_g3_diff" requirements="R-ABI.probe-minus100, R-GATES.order, R-GOLDEN.exact, R-STATELESS.w-fwd-eq-f, R-STATELESS.w-rev-eq-f, R-STATELESS.w-shuf-eq-f, R-DIFF.corpus-10k-seeded, R-DIFF.laws" />
+    <test file="tests/gates.rs" title="negative_proofs_and_attack_reject_all_evil_fixtures_without_mutating_state" requirements="R-GATES.active-untouched, R-TRAPS.loop, R-TRAPS.oob, R-TRAPS.div0, R-TRAPS.state-unchanged" />
+    <test file="tests/gates.rs" title="stage_coexists_with_promoted_vector_and_trips_fail_closed_on_planted_canary" requirements="R-SEC-ROLES.hidden-never-staged, R-SEC-ROLES.witness-summary-only, R-GOLDEN.promoted-permanent" />
+    <test file="tests/gates.rs" title="heal_from_dot_lifecycle_unsat_cycle_cas_retry_reparse_and_g4_auto_rollback_quarantine" requirements="R-SEC-ROLES.doctor-one-file, R-SEC-ROLES.binding-cas, R-SEC-ROLES.attempts-3, R-SEC-ROLES.cycle-quarantine, R-SEC-ROLES.owner-only-promotes, R-GATES.standby-after-g3, R-GATES.active-untouched, R-CANARY.k64, R-CANARY.sample-gen, R-CANARY.auto-rollback" />
+    <test file="tests/gates.rs" title="write_receipt_and_stage_ensure_dir_reject_reparse_points_before_creation" requirements="R-SEC-ROLES.owner-only-promotes, R-SEC-FS.no-reparse" />
+    <test file="tests/gates.rs" title="w6r2_premature_stage_leaves_no_dir_and_subsequent_init_succeeds" requirements="R-SEC-FS.try-lock, R-SEC-ROLES.owner-only-promotes" />
+    <test file="tests/gates.rs" title="w6r2_custom_mutant_matrix_propagates_malformed_golden_and_credits_genuine_kill" requirements="R-DIFF.mutants-killed, R-CUSTOM.oracle-opt-in-contained" />
+    <test file="tests/gates.rs" title="w6r2_witness_zero_coverage_fails_closed_while_hidden_only_succeeds" requirements="R-WITNESS.promote-one" />
+  </entry>
+
+  <entry id="V-M-PILOT" module="M-PILOT,M-REFERENCE,M-LAWS,M-PILOTS-DATA" file="src/pilot.rs,src/reference/mod.rs,src/laws.rs">
+    <test file="tests/pilots.rs" title="swm_ieee_crc32_check_value" requirements="R-PILOT-SWM.wire" />
+    <test file="tests/pilots.rs" title="all_three_pilots_good_slots_pass_g0_g1_g2_g3_hidden_and_fuel" requirements="R-GOLDEN.exact, R-FUEL.budget, R-DIFF.corpus-10k-seeded, R-DIFF.laws, R-PILOT-PRICE.wire, R-PILOT-PRICE.witness-traps, R-PILOT-HYGIENE.wire, R-PILOT-HYGIENE.witness-traps, R-PILOT-SWM.wire, R-PILOT-SWM.witness-traps" />
+    <test file="tests/pilots.rs" title="bank_a_faulty_seeds_pass_g0_and_exhibit_exact_spec_bugs" requirements="R-PILOT-PRICE.faulty-rejected, R-PILOT-HYGIENE.faulty-rejected, R-PILOT-SWM.faulty-rejected" />
+    <test file="tests/pilots.rs" title="mutant_kill_matrix_100_percent" requirements="R-DIFF.mutants-killed, R-PILOT-PRICE.faulty-rejected, R-PILOT-HYGIENE.faulty-rejected, R-PILOT-SWM.faulty-rejected" />
+    <test file="tests/pilots.rs" title="three_impl_golden_and_bench_corpus_byte_exact_parity" requirements="R-PILOT-PRICE.three-impl-golden, R-PILOT-HYGIENE.three-impl-golden, R-PILOT-SWM.three-impl-golden" />
+    <test file="tests/pilots.rs" title="witness_firewall_clean_on_all_pilot_public_files_and_catches_canary" requirements="R-SEC-ROLES.hidden-never-staged" />
+    <test file="tests/pilots.rs" title="strict_wire_decode_rejects_malformed_outputs" requirements="R-PILOT-PRICE.wire, R-PILOT-HYGIENE.wire, R-PILOT-SWM.wire" />
+    <test file="tests/pilots.rs" title="price_extreme_discount_and_overflow_bounds" requirements="R-PILOT-PRICE.wire, R-PILOT-PRICE.witness-traps" />
+  </entry>
+
+  <entry id="V-M-UI" module="M-UI,M-WEB,M-BENCH" file="src/ui.rs,src/bench.rs,web/index.html,web/app.js,web/style.css">
+    <test file="tests/ui.rs" title="r_sec_ui_loopback_csp_and_static_embedded" requirements="R-SEC-UI.loopback, R-SEC-UI.csp, R-SEC-UI.static-embedded" />
+    <test file="tests/ui.rs" title="r_sec_ui_host_check_blocks_dns_rebinding" requirements="R-SEC-UI.host-check" />
+    <test file="tests/ui.rs" title="r_sec_ui_origin_token_and_content_type_csrf" requirements="R-SEC-UI.origin-token" />
+    <test file="tests/ui.rs" title="r_sec_ui_single_flight_mutation_lock_returns_409" requirements="R-SEC-UI.single-flight" />
+    <test file="tests/ui.rs" title="r_sec_ui_no_innerhtml_zero_inline_and_frozen_testids" requirements="R-SEC-UI.no-innerhtml, R-UI.testids" />
+    <test file="tests/ui.rs" title="r_bench_parity_precheck_and_aa_noise_floor_redchecks" requirements="R-BENCH.equal-before-time, R-BENCH.aa-noise-floor" />
+    <test file="tests/ui.rs" title="r_bench_live_abba_and_parity_on_price_pilot" requirements="R-BENCH.equal-before-time, R-BENCH.abba" />
+    <test file="tests/ui.rs" title="r_ui_v2_diff_myers_hunks_limits_and_rollback_direction" requirements="R-UI-V2.diff-readonly-scrubbed" />
+    <test file="tests/ui.rs" title="r_ui_v2_diff_fail_closed_secret_witness_and_sha_before_lf" requirements="R-UI-V2.diff-readonly-scrubbed" />
+    <test file="tests/ui.rs" title="r_ui_v2_fleet_readonly_custom_pilot_and_allowlisted_report" requirements="R-UI-V2.fleet-and-report" />
+    <test file="tests/ui.rs" title="r_ui_v2_stage_prompt_compare_and_dot_inbox" requirements="R-UI-V2.inbox-and-compare" />
+    <test file="tests/ui.rs" title="r_ui_v2_frozen_testids_presets_and_zero_sinks" requirements="R-UI-V2.literal-and-compat, R-SEC-UI.no-innerhtml, R-UI.testids" />
+    <test file="tests/ui.rs" title="r_ui_v2_audit_cache_consistency_singleflight_and_fleet_recovery" requirements="R-UI-V2.diff-readonly-scrubbed, R-UI-V2.fleet-and-report" />
+  </entry>
+
+  <entry id="V-M-CLI" module="M-CLI,M-VERIFY" file="src/main.rs,verify.mjs">
+    <test file="tests/cli.rs" title="cli_usage_and_unknown_pilot_exit2" coverage="CLI usage parser and exit code 2 / --help exit 0" />
+    <test file="tests/cli.rs" title="cli_toolchain_missing_exit4" coverage="CLI missing clang toolchain exit code 4" />
+    <test file="tests/cli.rs" title="cli_build_good_and_reject_evil" coverage="CLI build subcommand exit 0/1 with zero state writes" />
+    <test file="tests/cli.rs" title="cli_init_status_fault_attack_rollback_ledger_cycle" requirements="R-TRAPS.state-unchanged, R-GEN.monotonic, R-GEN.never-reused" />
+    <test file="tests/cli.rs" title="cli_stage_heal_unsat_stale_and_auto_stage" requirements="R-SEC-ROLES.doctor-one-file, R-SEC-ROLES.binding-cas" />
+    <test file="tests/cli.rs" title="cli_witness_rollback_and_both_fail_exit3" requirements="R-FAILCLOSED.exit3, R-WITNESS.promote-one, R-WITNESS.rollback-on-hit, R-WITNESS.both-fail-degraded" />
+    <test file="tests/cli.rs" title="cli_tamper_bank_ledger_and_torn_tail_repair" requirements="R-SEC-LEDGER.rehash-before-load, R-LEDGER.torn-tail-fail-closed, R-FAILCLOSED.sha-both, R-FAILCLOSED.chain-break, R-FAILCLOSED.exit3" />
+    <test file="tests/cli.rs" title="cli_lock_held_exit5" requirements="R-SEC-FS.try-lock" />
+    <test file="tests/cli.rs" title="cli_reparse_point_exit3" requirements="R-SEC-FS.no-reparse, R-FAILCLOSED.exit3" />
+    <test file="tests/cli.rs" title="cli_bench_and_verify_code_hash_bound" requirements="R-DIFF.mutants-killed, R-EVIDENCE.code-hash-bound" />
+    <test file="tests/cli.rs" title="cli_heal_restage_error_not_masked" requirements="R-FAILCLOSED.exit3, R-SEC-FS.no-reparse" />
+    <test file="tests/cli.rs" title="cli_verify_mid_run_edit_and_verify_mjs_guards" requirements="R-EVIDENCE.code-hash-bound, R-FAILCLOSED.exit3" />
+    <test file="tests/cli.rs" title="cli_v2_new_scaffold_and_custom_pilot_lifecycle" requirements="R-CUSTOM.slug-and-isolation, R-CUSTOM.oracle-opt-in-contained, R-FAILCLOSED.exit3" />
+    <test file="tests/cli.rs" title="cli_v2_serve_stdio_binary_ndjson_and_usage" requirements="R-SDK.node-ipc-parity, R-SDK.read-only-runtime" />
+    <test file="tests/cli.rs" title="cli_v2_ingest_dot_doctor_status_and_ui_dot_inbox" requirements="R-INBOX.idempotent-ingest, R-INBOX.readonly-status, R-INBOX.open-handle-contained, R-FAILCLOSED.exit3" />
+    <test file="tests/cli.rs" title="cli_v2_code_hash_lockstep_with_verify_mjs" requirements="R-EVIDENCE.code-hash-bound" />
+  </entry>
+
+  <entry id="V-M-SDK" module="M-RUNTIME,M-FFI,M-SERVE,M-SDK-PY,M-SDK-NODE" file="src/runtime.rs,crates/specbank-ffi/src/lib.rs,src/serve.rs,sdk/python/specbank/__init__.py,sdk/node/specbank.mjs">
+    <test file="tests/ffi.rs" title="ffi_embed_header_and_meta_layout_exact" requirements="R-SDK.cabi-soundness" />
+    <test file="tests/ffi.rs" title="runtime_readonly_zero_writes_no_lock_no_clang_and_ticker_alive" requirements="R-SDK.read-only-runtime" />
+    <test file="tests/ffi.rs" title="runtime_admission_degraded_gate_and_allow_degraded_forces_f_mode" requirements="R-SDK.read-only-runtime, R-SDK.one-snapshot-batch" />
+    <test file="tests/ffi.rs" title="runtime_one_snapshot_batch_parity_and_caps" requirements="R-SDK.one-snapshot-batch" />
+    <test file="tests/ffi.rs" title="runtime_concurrent_batch_pinned_to_single_snapshot" requirements="R-SDK.one-snapshot-batch, R-SDK.live-reload-monotonic" />
+    <test file="tests/ffi.rs" title="runtime_live_reload_monotonic_and_tamper_eviction" requirements="R-SDK.live-reload-monotonic, R-SDK.read-only-runtime" />
+    <test file="tests/ffi.rs" title="ffi_dll_cabi_soundness_overlap_limits_and_sanitized_errors" requirements="R-SDK.cabi-soundness" />
+    <test file="tests/ffi.rs" title="serve_sbx1_binary_and_ndjson_protocol_and_security" requirements="R-SDK.node-ipc-parity, R-SDK.one-snapshot-batch" />
+    <test file="tests/sdk_python.py" title="test_abi_and_static_guards" requirements="R-SDK.cabi-soundness, R-SDK.python-ctypes-parity" />
+    <test file="tests/sdk_python.py" title="test_golden_parity_and_decoders" requirements="R-SDK.python-ctypes-parity" />
+    <test file="tests/sdk_python.py" title="test_batch_1000_parity_and_throughput" requirements="R-SDK.python-ctypes-parity, R-SDK.one-snapshot-batch" />
+    <test file="tests/sdk_python.py" title="test_readonly_filesystem_invariant" requirements="R-SDK.read-only-runtime, R-SDK.python-ctypes-parity" />
+    <test file="tests/sdk_python.py" title="test_degraded_admission_and_live_reload" requirements="R-SDK.live-reload-monotonic, R-SDK.python-ctypes-parity" />
+    <test file="tests/sdk_python.py" title="test_raw_ffi_security_and_edge_cases" requirements="R-SDK.cabi-soundness" />
+    <test file="tests/sdk_python.py" title="test_multithreaded_shared_client" requirements="R-SDK.python-ctypes-parity, R-SDK.one-snapshot-batch" />
+    <test file="tests/sdk_python.py" title="test_python_ipc_transport_parity" requirements="R-SDK.python-ctypes-parity, R-SDK.node-ipc-parity" />
+    <test file="tests/sdk_node.mjs" title="testGoldenParityAndBigInt" requirements="R-SDK.node-ipc-parity" />
+    <test file="tests/sdk_node.mjs" title="testBatch1000AndWarmParity" requirements="R-SDK.node-ipc-parity, R-SDK.one-snapshot-batch" />
+    <test file="tests/sdk_node.mjs" title="testReadOnlyStateInvariant" requirements="R-SDK.read-only-runtime, R-SDK.node-ipc-parity" />
+    <test file="tests/sdk_node.mjs" title="testLiveReloadDegradedAndTamper" requirements="R-SDK.live-reload-monotonic, R-SDK.node-ipc-parity" />
+    <test file="tests/sdk_node.mjs" title="testStdinEofAndProtocolErrors" requirements="R-SDK.node-ipc-parity" />
+  </entry>
+
+  <entry id="V-M-CUSTOM" module="M-CUSTOM,M-BANK,M-FSX,M-PILOT,M-WITNESS" file="src/custom.rs,src/bank.rs,src/fsx.rs,src/pilot.rs,src/witness.rs">
+    <test file="tests/custom.rs" title="fsx_open_handle_single_link_accepts_regular_and_rejects_hardlink_and_oversize" requirements="R-INBOX.open-handle-contained" />
+    <test file="tests/custom.rs" title="fsx_key_lock_shares_mutual_exclusion_with_v1_state_lock" requirements="R-CUSTOM.slug-and-isolation" />
+    <test file="tests/custom.rs" title="readonly_ctx_rejects_bad_paths_and_skips_clang_probe" requirements="R-SDK.read-only-runtime" />
+    <test file="tests/custom.rs" title="bank_load_readonly_never_creates_lock_or_repairs_head_and_detects_tamper" requirements="R-SDK.read-only-runtime" />
+    <test file="tests/custom.rs" title="custom_pilot_key_slug_validation_and_zero_builtin_shadowing" requirements="R-CUSTOM.slug-and-isolation" />
+    <test file="tests/custom.rs" title="custom_spec_rejects_duplicate_keys_unknown_fields_bad_fuel_and_reserved_abi_codes" requirements="R-CUSTOM.slug-and-isolation" />
+    <test file="tests/custom.rs" title="custom_scaffold_refuses_repo_pilots_without_flag_and_builds_verified_pilot" requirements="R-CUSTOM.slug-and-isolation, R-CUSTOM.oracle-opt-in-contained" />
+    <test file="tests/custom.rs" title="custom_oracle_binary_hijack_env_clear_timeout_bad_framing_and_node_support" requirements="R-CUSTOM.oracle-opt-in-contained, R-CUSTOM.oracle-error-isolation" />
+    <test file="tests/custom.rs" title="custom_wasm_ref_oracle_rejects_self_sha_and_isolates_oracle_trap_from_candidate_trap" requirements="R-CUSTOM.oracle-opt-in-contained, R-CUSTOM.oracle-error-isolation" />
+    <test file="tests/custom.rs" title="witness_firewall_load_hidden_inputs_only_never_executes_oracle" requirements="R-CUSTOM.witness-firewall-no-exec" />
+    <test file="tests/custom.rs" title="bank_core_custom_full_lifecycle_fault_witness_rollback_and_torn_tail_repair" requirements="R-CUSTOM.slug-and-isolation, R-CUSTOM.oracle-opt-in-contained, R-SDK.read-only-runtime" />
+    <test file="tests/custom.rs" title="fsx_lock_key_existing_fails_missing_without_creating_state_dir" requirements="R-INBOX.idempotent-ingest" />
+    <test file="tests/custom.rs" title="custom_oracle_timeout_kills_orphaned_grandchild_holding_stdout_pipe" requirements="R-CUSTOM.oracle-opt-in-contained" />
+    <test file="tests/custom.rs" title="bank_rollback_refuses_mutated_spec_sha_without_reverification" requirements="R-CUSTOM.slug-and-isolation" />
+    <test file="tests/custom.rs" title="witness_standby_oracle_failure_leaves_zero_disk_mutations_and_unconsumed_hidden" requirements="R-CUSTOM.oracle-error-isolation" />
+    <test file="tests/custom.rs" title="ledger_append_and_repair_refuse_exceeding_max_bytes_before_write" requirements="R-LEDGER.append-only" />
+    <test file="tests/custom.rs" title="witness_refuses_promoted_jsonl_exceeding_16mib_contract_cap" requirements="R-WITNESS.promote-one" />
+  </entry>
+
+  <entry id="V-M-INBOX" module="M-INBOX,M-ORACLE,M-DOCTOR" file="src/inbox.rs,src/oracle.rs,src/doctor.rs">
+    <test file="tests/inbox.rs" title="inbox_open_handle_rejects_hard_link_junction_oversized_nul_and_traversal" requirements="R-INBOX.open-handle-contained" />
+    <test file="tests/inbox.rs" title="dot_reply_rejects_duplicate_json_keys_including_unicode_escape" requirements="R-INBOX.open-handle-contained" />
+    <test file="tests/inbox.rs" title="inbox_scan_and_doctor_status_strictly_readonly_metadata_only_and_capped" requirements="R-INBOX.open-handle-contained, R-INBOX.readonly-status" />
+    <test file="tests/inbox.rs" title="inbox_entry_id_toctou_mismatch_and_single_lock_doctor_helpers" requirements="R-INBOX.open-handle-contained, R-INBOX.idempotent-ingest" />
+    <test file="tests/inbox.rs" title="inbox_idempotent_op_id_anti_spin_auto_restage_and_archive_modes" requirements="R-INBOX.idempotent-ingest" />
+    <test file="tests/inbox.rs" title="inbox_watch_loop_debounces_torn_write_and_ingests_live" requirements="R-INBOX.idempotent-ingest" />
+    <test file="tests/inbox.rs" title="oracle_error_isolation_blocks_double_trap_pass_attempt_burn_and_self_oracle" requirements="R-CUSTOM.oracle-error-isolation, R-CUSTOM.oracle-opt-in-contained" />
+    <test file="tests/inbox.rs" title="inbox_ingest_once_and_g4_oracle_outage_rolls_back_without_quarantine" requirements="R-INBOX.idempotent-ingest, R-CUSTOM.oracle-error-isolation, R-CANARY.oracle-error" />
+    <test file="tests/inbox.rs" title="inbox_g4_shrink_oracle_failure_rolls_back_without_quarantine" requirements="R-CUSTOM.oracle-error-isolation, R-CANARY.oracle-error" />
+    <test file="tests/inbox.rs" title="inbox_stage_lock_formulas_headroom_unsat_and_move_trim" requirements="R-INBOX.open-handle-contained, R-INBOX.idempotent-ingest" />
+    <test file="tests/inbox.rs" title="inbox_with_witness_two_phase_rollback_and_resume" requirements="R-INBOX.idempotent-ingest" />
+    <test file="tests/inbox.rs" title="inbox_watch_errlocked_retry_pagination_replace_and_bounded_history" requirements="R-INBOX.idempotent-ingest" />
+  </entry>
+
+  <entry id="V-M-INTEG" module="M-CUSTOM-PILOT,M-INTEG" file="custom-pilots/ru-unit-shrinkflation/slot.c,integrations/ru_marketplace/unit_price_adapter.py,integrations/humanizer_ru/hygiene_adapter.py">
+    <test file="tests/integrations_test.py" title="no_hardcoded_personal_paths" requirements="R-INTEG.shrinkflation-parity, R-INTEG.humanizer-narrow-parity" />
+    <test file="tests/integrations_test.py" title="custom_pilot_artifacts_and_oracle" requirements="R-INTEG.shrinkflation-parity" />
+    <test file="tests/integrations_test.py" title="clang_compile_and_mutant_kills" requirements="R-INTEG.shrinkflation-parity" />
+    <test file="tests/integrations_test.py" title="off_mode_never_imports_specbank" requirements="R-INTEG.shrinkflation-parity, R-INTEG.humanizer-narrow-parity" />
+    <test file="tests/integrations_test.py" title="unit_price_adapter_fallbacks_and_redos" requirements="R-INTEG.shrinkflation-parity" />
+    <test file="tests/integrations_test.py" title="humanizer_adapter_narrow_parity_and_guard" requirements="R-INTEG.humanizer-narrow-parity" />
+    <test file="tests/integrations_test.py" title="live_custom_pilot_gates_and_sdk_batch" requirements="R-INTEG.shrinkflation-parity" />
+    <test file="tests/integrations_test.py" title="harnesses_with_optional_upstream" requirements="R-INTEG.shrinkflation-parity, R-INTEG.humanizer-narrow-parity" />
+    <test file="tests/integrations_test.py" title="integration_security_and_adapter_regressions" requirements="R-INTEG.shrinkflation-parity, R-INTEG.humanizer-narrow-parity" />
+  </entry>
+
+  <GAPS>
+    <gap id="G-UI-E2E" requirements="R-UI.e2e-cycle">Live Chromium Playwright E2E runs via node verify.mjs --ui and upgrades to verified once logged on the current codeHash.</gap>
+  </GAPS>
+</verification>
