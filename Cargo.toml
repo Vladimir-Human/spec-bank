@@ -38,7 +38,7 @@ path = "src/main.rs"
 wasmtime   = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std"] }
 wasmparser = "0.263.0"
 wat        = "1.263.0"  # pure Rust, evil fixtures (wasm-tools line matching wasmparser 0.263)
-sha2       = "0.10.9"
+sha2       = "0.11.3"
 crc32fast  = "1.5.6"
 serde      = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
