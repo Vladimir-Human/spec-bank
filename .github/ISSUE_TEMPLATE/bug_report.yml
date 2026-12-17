@@ -1,0 +1,99 @@
+name: Bug Report
+description: Report a reproducible defect in spec-bank, its FFI/SDKs, or Mission Control UI.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you found a security vulnerability (sandbox escape, FFI undefined behavior, path containment bypass, or UI CSRF/Host bypass), please **do not** open a public issue. Use [GitHub Private Vulnerability Reporting](https://github.com/Vladimir-Human/spec-bank/security/advisories/new) instead.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - CLI (specbank)
+        - C99 Compiler / Gate 0-4 Verification
+        - Dual-Bank Store / Ledger
+        - C-ABI FFI (specbank-ffi)
+        - Python SDK
+        - Node.js SDK
+        - Mission Control UI
+        - Custom Pilots / External Oracle
+        - Build / Packaging / Documentation
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: SpecBank version
+      description: Output of `specbank --version` or the exact git commit SHA.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux (x86_64)
+        - Windows (x86_64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: toolchain
+    attributes:
+      label: Toolchain versions
+      description: Output of `rustc --version`, `clang --version`, and Python/Node version if using an SDK.
+      placeholder: "rustc 1.97.0, clang 20.1.0, Python 3.12, Node 24.15.0"
+    validations:
+      required: false
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal synthetic reproduction — CLI commands, C99/WAT snippet, or SDK call; for Mission Control UI, list browser, viewport size, input method (mouse/keyboard/screen reader), and actions; for Documentation, cite the file path and section. Never include real tokens, credentials, or private inputs.
+      placeholder: |
+        CLI / SDK example:
+        1. Run `specbank --state ./tmp-state init ru-price-normalizer --from good --json`
+        2. Run `specbank --state ./tmp-state eval ru-price-normalizer --utf8 "..."`
+
+        UI example: Browser, viewport, input method, and exact clicks/keys.
+        Docs example: File path, section heading, and current vs. expected text.
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. actual behavior
+      description: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output or error logs
+      description: Paste sanitized stderr, exit code, or JSON output. Remove any local paths or secrets first.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: This is not a security vulnerability (security issues belong in Private Vulnerability Reporting).
+          required: true
+        - label: I removed any local credentials or personal file paths from the pasted output.
+          required: true

@@ -1,0 +1,14 @@
+{"id": "W-PRICE-001", "encoding": "utf8", "in": "999999999999 ₽ / 1 г", "repeat": null, "expect_ret": -2}
+{"id": "W-PRICE-002", "encoding": "utf8", "in": "299,90 ₽ / 0 г", "repeat": null, "expect_ret": -3}
+{"id": "W-PRICE-003", "encoding": "utf8", "in": "100 ₽ / 0,000 кг", "repeat": null, "expect_ret": -3}
+{"id": "W-PRICE-004", "encoding": "utf8", "in": "-150,00 ₽ / 500 г", "repeat": null, "expect_ret": -3}
+{"id": "W-PRICE-005", "encoding": "utf8", "in": "150 ₽ / -500 г", "repeat": null, "expect_ret": -3}
+{"id": "W-PRICE-006", "encoding": "hex", "in": "31e280", "repeat": null, "expect_ret": -4}
+{"id": "W-PRICE-007", "encoding": "hex", "in": "c0af", "repeat": null, "expect_ret": -4}
+{"id": "W-PRICE-008", "encoding": "hex", "in": "fffe20313030", "repeat": null, "expect_ret": -4}
+{"id": "W-PRICE-009", "encoding": "repeat", "in": "", "repeat": {"pattern_hex": "39", "count": 102400}, "expect_ret": -5}
+{"id": "W-PRICE-010", "encoding": "utf8", "in": "500 ₽ (было 300 ₽)", "repeat": null, "expect_ret": -6}
+{"id": "W-PRICE-011", "encoding": "utf8", "in": "199,90 ₽ / 0,45 кг", "repeat": null, "expect_ret": 48}
+{"id": "W-PRICE-012", "encoding": "utf8", "in": "1 299,5 ₽", "repeat": null, "expect_ret": 48}
+{"id": "W-PRICE-013", "encoding": "utf8", "in": "Сыр 1 849,5 ₽ / 250 г", "repeat": null, "expect_ret": 48}
+{"id": "W-PRICE-014", "encoding": "utf8", "in": "750 ₽ (было 900 ₽) -40%", "repeat": null, "expect_ret": -6}

@@ -1,0 +1,49 @@
+[workspace]
+members = [".", "crates/specbank-ffi"]
+default-members = [".", "crates/specbank-ffi"]
+
+[package]
+name = "specbank"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.97.0"
+description = "Fail-closed dual-bank WebAssembly sandbox for deterministic freestanding C99 slots with verification gates and C/Python/Node embedding"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/Vladimir-Human/spec-bank"
+homepage = "https://github.com/Vladimir-Human/spec-bank#readme"
+keywords = ["wasm", "wasmtime", "sandbox", "verification", "c99"]
+categories = ["wasm", "development-tools"]
+exclude = [
+    ".grace/*",
+    "integrations/*",
+    "sdk/*",
+    "verify.mjs",
+    "scripts/*",
+    "docs/assets/*.png",
+    "web/*.png",
+    "**/__pycache__/*",
+    "*.pyc",
+    ".github/*",
+]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "specbank"
+path = "src/main.rs"
+
+[dependencies]
+wasmtime   = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmparser = "0.263.0"
+wat        = "1.263.0"  # pure Rust, evil fixtures (wasm-tools line matching wasmparser 0.263)
+sha2       = "0.10.9"
+crc32fast  = "1.5.6"
+serde      = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

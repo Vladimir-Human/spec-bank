@@ -1,0 +1,16 @@
+[package]
+name = "specbank-ffi"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.97.0"
+publish = false
+license = "MIT"
+repository = "https://github.com/Vladimir-Human/spec-bank"
+description = "C-ABI embedding cdylib for SpecBank (specbank_ffi.dll / libspecbank_ffi.so / libspecbank_ffi.dylib)"
+
+[lib]
+name = "specbank_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+specbank = { path = "../.." }

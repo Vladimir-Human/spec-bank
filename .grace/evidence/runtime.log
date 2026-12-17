@@ -1,0 +1,3 @@
+2026-12-17T13:27:30.246Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=e6775dd58008fca6
+2026-12-17T13:27:30.246Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=e6775dd58008fca6
+2026-12-17T13:27:30.255Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=e6775dd58008fca6

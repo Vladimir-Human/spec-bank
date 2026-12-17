@@ -1,0 +1,35 @@
+# Build outputs and runtime state
+target/
+state/
+dist/
+.tmp/
+*.tmp
+
+# VCS, local tooling, and verification metadata
+.git/
+.gitignore
+.github/
+.grace/
+.devcontainer/
+Dockerfile
+.dockerignore
+
+# Language caches and virtual environments
+__pycache__/
+**/__pycache__/
+*.pyc
+**/*.pyc
+*.pyo
+**/*.pyo
+.pytest_cache/
+**/.pytest_cache/
+.venv/
+**/.venv/
+node_modules/
+**/node_modules/
+benchmarks/tmp/
+
+# Binary media and OS clutter
+*.png
+.DS_Store
+Thumbs.db

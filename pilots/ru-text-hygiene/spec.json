@@ -1,0 +1,13 @@
+{
+  "name": "ru-text-hygiene",
+  "lang": "c99",
+  "abi": 1,
+  "caps": 3,
+  "max_in": 131072,
+  "fuel_base": 50000,
+  "fuel_per_byte": 1000,
+  "canary_k": 64,
+  "fuzz_n": 10000,
+  "error_codes": [-4],
+  "out_kind": "hygiene32"
+}

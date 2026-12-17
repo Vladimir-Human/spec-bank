@@ -1,0 +1,15 @@
+/target
+/state
+.tmp/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+.DS_Store
+*.tmp
+dist/
+.venv/
+benchmarks/tmp/
+.grace/evidence/ui/
+!.grace/evidence/runtime.log
+*.egg-info/

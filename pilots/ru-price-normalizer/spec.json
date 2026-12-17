@@ -1,0 +1,13 @@
+{
+  "name": "ru-price-normalizer",
+  "lang": "c99",
+  "abi": 1,
+  "caps": 3,
+  "max_in": 4096,
+  "fuel_base": 60000,
+  "fuel_per_byte": 600,
+  "canary_k": 64,
+  "fuzz_n": 10000,
+  "error_codes": [-1, -2, -3, -4, -5, -6, -7],
+  "out_kind": "price48"
+}

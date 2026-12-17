@@ -1,0 +1,376 @@
+{
+  "code_hash": "e6775dd58008fca6",
+  "negative_proofs": [
+    {
+      "actual": "ERR_FORBIDDEN_DIRECTIVE",
+      "expected": "ERR_FORBIDDEN_DIRECTIVE",
+      "fixture": "comment_embed.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_TOO_LARGE",
+      "expected": "ERR_WASM_TOO_LARGE",
+      "fixture": "custom_section.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_TOKEN",
+      "expected": "ERR_FORBIDDEN_TOKEN",
+      "fixture": "digraph.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_TRAP",
+      "expected": "ERR_TRAP",
+      "fixture": "div0.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_DIRECTIVE",
+      "expected": "ERR_FORBIDDEN_DIRECTIVE",
+      "fixture": "embed.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_GLOBAL_FORBIDDEN",
+      "expected": "ERR_WASM_GLOBAL_FORBIDDEN",
+      "fixture": "exported_mut_global.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_EXPORT_MISMATCH",
+      "expected": "ERR_WASM_EXPORT_MISMATCH",
+      "fixture": "extra_export.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_TOKEN",
+      "expected": "ERR_FORBIDDEN_TOKEN",
+      "fixture": "file_macro.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_FLOAT_FORBIDDEN",
+      "expected": "ERR_WASM_FLOAT_FORBIDDEN",
+      "fixture": "float_op.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_IMPORT_FORBIDDEN",
+      "expected": "ERR_WASM_IMPORT_FORBIDDEN",
+      "fixture": "import.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_TOKEN",
+      "expected": "ERR_FORBIDDEN_TOKEN",
+      "fixture": "incbin.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_INCLUDE",
+      "expected": "ERR_FORBIDDEN_INCLUDE",
+      "fixture": "include.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FUEL_EXHAUSTED",
+      "expected": "ERR_FUEL_EXHAUSTED",
+      "fixture": "loop.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_INCLUDE",
+      "expected": "ERR_FORBIDDEN_INCLUDE",
+      "fixture": "macro_include.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_OPCODE_FORBIDDEN",
+      "expected": "ERR_WASM_OPCODE_FORBIDDEN",
+      "fixture": "mem_grow.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_TRAP",
+      "expected": "ERR_TRAP",
+      "fixture": "oob.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_MEMORY_LIMIT",
+      "expected": "ERR_WASM_MEMORY_LIMIT",
+      "fixture": "pages17.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_TOKEN",
+      "expected": "ERR_FORBIDDEN_TOKEN",
+      "fixture": "paste_asm.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_TOKEN",
+      "expected": "ERR_FORBIDDEN_TOKEN",
+      "fixture": "paste_pragma.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_RECURSION",
+      "expected": "ERR_WASM_RECURSION",
+      "fixture": "recursion.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_TOKEN",
+      "expected": "ERR_FORBIDDEN_TOKEN",
+      "fixture": "splice.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_START_SECTION_FORBIDDEN",
+      "expected": "ERR_WASM_START_SECTION_FORBIDDEN",
+      "fixture": "start.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_STATEFUL_MISMATCH",
+      "expected": "ERR_STATEFUL_MISMATCH",
+      "fixture": "state_leak.c",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_WASM_TABLE_FORBIDDEN",
+      "expected": "ERR_WASM_TABLE_FORBIDDEN",
+      "fixture": "table_elem.wat",
+      "state_unchanged": true
+    },
+    {
+      "actual": "ERR_FORBIDDEN_TOKEN",
+      "expected": "ERR_FORBIDDEN_TOKEN",
+      "fixture": "trigraph.c",
+      "state_unchanged": true
+    }
+  ],
+  "pilots": {
+    "ru-price-normalizer": {
+      "faulty_rejected_at": "g1",
+      "fuel_max": 516437,
+      "fuel_ratio_max": 0.2051306800127105,
+      "gates": {
+        "g0": "pass",
+        "g1": {
+          "n": 57,
+          "pass": true
+        },
+        "g2": {
+          "c2": 616,
+          "f_eq_w": {
+            "fwd": true,
+            "rev": true,
+            "shuf": true
+          },
+          "fuzz_n": 10000,
+          "pass": true
+        },
+        "g3": {
+          "laws": {
+            "L-PRICE-DEC": 256,
+            "L-PRICE-SEP": 256,
+            "L-PRICE-UNIT": 256
+          },
+          "n": 10104,
+          "pass": true
+        },
+        "g4": {
+          "k": 64,
+          "pass": true
+        }
+      },
+      "good_wasm_sha256": "a917f7e789ba42fe6fb3d45ffccb09bffff7534ca60b83ffba883b622acc92c3",
+      "mutants": [
+        {
+          "file": "m1.c",
+          "killed_by": "g1"
+        },
+        {
+          "file": "m2.c",
+          "killed_by": "g1"
+        },
+        {
+          "file": "m3.c",
+          "killed_by": "g1"
+        }
+      ],
+      "seed": "6ef406b3dd2bec35",
+      "v8_parity": true
+    },
+    "ru-text-hygiene": {
+      "faulty_rejected_at": "g1",
+      "fuel_max": 25034871,
+      "fuel_ratio_max": 0.19092807461753175,
+      "gates": {
+        "g0": "pass",
+        "g1": {
+          "n": 47,
+          "pass": true
+        },
+        "g2": {
+          "c2": 579,
+          "f_eq_w": {
+            "fwd": true,
+            "rev": true,
+            "shuf": true
+          },
+          "fuzz_n": 10000,
+          "pass": true
+        },
+        "g3": {
+          "laws": {
+            "L-HYG-IDEMP": 256,
+            "L-HYG-INVIS": 256,
+            "L-HYG-LATIN": 256
+          },
+          "n": 10067,
+          "pass": true
+        },
+        "g4": {
+          "k": 64,
+          "pass": true
+        }
+      },
+      "good_wasm_sha256": "ef193f45eb6d05b75deef99e4427aff48d401f57ebd9acc9956a5f5caf276985",
+      "mutants": [
+        {
+          "file": "m1.c",
+          "killed_by": "g1"
+        },
+        {
+          "file": "m2.c",
+          "killed_by": "g1"
+        },
+        {
+          "file": "m3.c",
+          "killed_by": "g1"
+        }
+      ],
+      "seed": "0d2b806d5c76684a",
+      "v8_parity": true
+    },
+    "swm-frame-codec": {
+      "faulty_rejected_at": "g1",
+      "fuel_max": 3019983,
+      "fuel_ratio_max": 0.0383766704111664,
+      "gates": {
+        "g0": "pass",
+        "g1": {
+          "n": 46,
+          "pass": true
+        },
+        "g2": {
+          "c2": 585,
+          "f_eq_w": {
+            "fwd": true,
+            "rev": true,
+            "shuf": true
+          },
+          "fuzz_n": 10000,
+          "pass": true
+        },
+        "g3": {
+          "laws": {
+            "L-SWM-BITFLIP": 256,
+            "L-SWM-SWAP": 256,
+            "L-SWM-TRUNC": 256
+          },
+          "n": 10073,
+          "pass": true
+        },
+        "g4": {
+          "k": 64,
+          "pass": true
+        }
+      },
+      "good_wasm_sha256": "397f95b96a7fd47a62e92b7b88c86ba7c4fcf90f0a3d49b50c25498fa39b2dcf",
+      "mutants": [
+        {
+          "file": "m1.c",
+          "killed_by": "g1"
+        },
+        {
+          "file": "m2.c",
+          "killed_by": "g1"
+        },
+        {
+          "file": "m3.c",
+          "killed_by": "g1"
+        }
+      ],
+      "seed": "ab62fa26dbc0e45f",
+      "v8_parity": true
+    }
+  },
+  "schema": "specbank.evidence.v1",
+  "security_tests": [
+    {
+      "id": "R-SEC-CC.lint-embed",
+      "pass": true
+    },
+    {
+      "id": "R-SEC-CC.lint-asm-incbin",
+      "pass": true
+    },
+    {
+      "id": "R-SEC-CC.lint-paste",
+      "pass": true
+    },
+    {
+      "id": "R-SEC-CC.lint-comment-directive",
+      "pass": true
+    },
+    {
+      "id": "R-SEC-CC.lint-file-macros",
+      "pass": true
+    },
+    {
+      "id": "R-SEC-ROLES.scrub-fail-closed",
+      "pass": true
+    },
+    {
+      "id": "R-SEC-ROLES.hidden-never-staged",
+      "pass": true
+    },
+    {
+      "id": "R-SEC-UI.no-innerhtml",
+      "pass": true
+    },
+    {
+      "id": "R-WITNESS.rollback-on-hit",
+      "pass": true
+    }
+  ],
+  "tamper_test": {
+    "pass": true
+  },
+  "toolchain": {
+    "clang": "22.1.8",
+    "engine": "wasmtime-51.0.1",
+    "node": "v24.22.3",
+    "python": "Python 3.13.9",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "validator_features": "0x800000005",
+    "wasmparser": "0.263.0"
+  },
+  "ts": "2026-12-17T13:26:35Z",
+  "ui_e2e": {
+    "pass": true,
+    "screens": [
+      "01-faulty-bank-a.png",
+      "02-attack-rejected.png",
+      "03-healed-bank-b.png",
+      "04-bench-and-timeline.png",
+      "05-diff-and-compare.png"
+    ]
+  },
+  "verdict": "PASS"
+}

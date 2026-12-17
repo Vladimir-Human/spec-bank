@@ -1,0 +1,390 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag & metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Verify tag matches manifests, CHANGELOG, and release notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -X utf8 - <<'PY'
+          import json, os, re, tomllib
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"]
+          assert re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag), f"invalid tag {tag}"
+          ver = tag[1:]
+
+          repo = Path.cwd()
+          root_ver = tomllib.loads((repo / "Cargo.toml").read_text("utf-8"))["package"]["version"]
+          ffi_ver = tomllib.loads((repo / "crates/specbank-ffi/Cargo.toml").read_text("utf-8"))["package"]["version"]
+          py_ver = tomllib.loads((repo / "sdk/python/pyproject.toml").read_text("utf-8"))["project"]["version"]
+          node_ver = json.loads((repo / "sdk/node/package.json").read_text("utf-8"))["version"]
+          assert (ver == root_ver == ffi_ver == py_ver == node_ver), (
+              f"version mismatch: tag={ver} cargo={root_ver} ffi={ffi_ver} py={py_ver} node={node_ver}"
+          )
+
+          changelog = (repo / "CHANGELOG.md").read_text("utf-8")
+          m = re.search(
+              r"^##\s+(?:\[([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\]|([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?))(?:\s|$)",
+              changelog,
+              re.M,
+          )
+          top_ver = (m.group(1) or m.group(2)) if m else None
+          assert top_ver == ver, f"CHANGELOG top version {top_ver!r} != {ver!r}"
+
+          notes = repo / "docs" / "releases" / f"RELEASE_NOTES_{tag}.md"
+          assert notes.is_file() and notes.stat().st_size > 100, f"missing release notes: {notes}"
+          print(f"RELEASE_TAG_VALIDATED {tag}")
+          PY
+
+  ci:
+    name: Full CI verification
+    needs: [validate]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  package-linux:
+    name: Package & smoke-test (x86_64-unknown-linux-gnu)
+    needs: [validate, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      archive_name: ${{ steps.pack.outputs.archive_name }}
+      archive_sha256: ${{ steps.pack.outputs.archive_sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Build release workspace
+        run: cargo build --workspace --release --locked
+
+      - name: Assemble, smoke-test & hash Linux release archive
+        id: pack
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="x86_64-unknown-linux-gnu"
+          STAGE="dist/specbank-${TAG_NAME}-${TARGET}"
+          mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/include"
+          cp target/release/specbank "$STAGE/bin/"
+          cp target/release/libspecbank_ffi.so "$STAGE/lib/"
+          chmod 0755 "$STAGE/bin/specbank" "$STAGE/lib/libspecbank_ffi.so"
+          cp include/specbank_embed.h include/slot_abi.h "$STAGE/include/"
+          cp -R sdk "$STAGE/sdk"
+          cp -R pilots "$STAGE/pilots"
+          cp -R fixtures "$STAGE/fixtures"
+          find "$STAGE" -name '__pycache__' -type d -exec rm -rf {} + || true
+          find "$STAGE" -name '*.pyc' -delete || true
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md "$STAGE/"
+
+          ARCHIVE_NAME="specbank-${TAG_NAME}-${TARGET}.tar.gz"
+          tar -C dist -czf "dist/$ARCHIVE_NAME" "specbank-${TAG_NAME}-${TARGET}"
+          SHA="$(sha256sum "dist/$ARCHIVE_NAME" | awk '{print $1}')"
+          test "${#SHA}" -eq 64
+          ls -lh "dist/$ARCHIVE_NAME"
+
+          # Real extracted-archive smoke test before upload
+          SMOKE_TMP="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_TMP"' EXIT
+          tar -xzf "dist/$ARCHIVE_NAME" -C "$SMOKE_TMP"
+          BUNDLE="$SMOKE_TMP/specbank-${TAG_NAME}-${TARGET}"
+          VER_OUT="$("$BUNDLE/bin/specbank" --version)"
+          echo "Extracted CLI version: $VER_OUT"
+          test "$VER_OUT" = "specbank ${TAG_NAME#v}"
+          "$BUNDLE/bin/specbank" --help > /dev/null
+          for req in bin/specbank lib/libspecbank_ffi.so include/specbank_embed.h include/slot_abi.h LICENSE THIRD_PARTY_NOTICES.md README.md; do
+            test -f "$BUNDLE/$req"
+          done
+          python -X utf8 -c '
+          import ctypes, sys
+          lib = ctypes.CDLL(sys.argv[1])
+          lib.sb_embed_abi_version.restype = ctypes.c_uint32
+          abi = int(lib.sb_embed_abi_version())
+          assert abi == 1, f"unexpected ABI version: {abi}"
+          print(f"LINUX_ARCHIVE_FFI_SMOKE_PASS abi={abi}")
+          ' "$BUNDLE/lib/libspecbank_ffi.so"
+
+          echo "archive_name=$ARCHIVE_NAME" >> "$GITHUB_OUTPUT"
+          echo "archive_sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux release archive artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-unknown-linux-gnu
+          path: dist/${{ steps.pack.outputs.archive_name }}
+          if-no-files-found: error
+
+  package-windows:
+    name: Package & smoke-test (x86_64-pc-windows-msvc)
+    needs: [validate, ci]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      archive_name: ${{ steps.pack.outputs.archive_name }}
+      archive_sha256: ${{ steps.pack.outputs.archive_sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Build release workspace
+        run: cargo build --workspace --release --locked
+
+      - name: Assemble, smoke-test & hash Windows release archive
+        id: pack
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="x86_64-pc-windows-msvc"
+          STAGE="dist/specbank-${TAG_NAME}-${TARGET}"
+          mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/include"
+          cp target/release/specbank.exe "$STAGE/bin/"
+          cp target/release/specbank_ffi.dll "$STAGE/lib/"
+          cp target/release/specbank_ffi.dll.lib "$STAGE/lib/"
+          cp include/specbank_embed.h include/slot_abi.h "$STAGE/include/"
+          cp -R sdk "$STAGE/sdk"
+          cp -R pilots "$STAGE/pilots"
+          cp -R fixtures "$STAGE/fixtures"
+          find "$STAGE" -name '__pycache__' -type d -exec rm -rf {} + || true
+          find "$STAGE" -name '*.pyc' -delete || true
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md "$STAGE/"
+
+          ARCHIVE_NAME="specbank-${TAG_NAME}-${TARGET}.zip"
+          pwsh -NoProfile -Command "Compress-Archive -Path '$STAGE' -DestinationPath 'dist/$ARCHIVE_NAME' -Force"
+          SHA="$(sha256sum "dist/$ARCHIVE_NAME" | awk '{print $1}')"
+          test "${#SHA}" -eq 64
+          ls -lh "dist/$ARCHIVE_NAME"
+
+          # Real extracted-archive smoke test before upload
+          python -X utf8 - "dist/$ARCHIVE_NAME" "${TAG_NAME}" "${TARGET}" <<'PY'
+          import ctypes, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+
+          archive, tag, target = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+          with tempfile.TemporaryDirectory(prefix="sb-win-smoke ") as td:
+              with zipfile.ZipFile(archive, "r") as zf:
+                  zf.extractall(td)
+              bundle = Path(td) / f"specbank-{tag}-{target}"
+              for req in (
+                  "bin/specbank.exe",
+                  "lib/specbank_ffi.dll",
+                  "lib/specbank_ffi.dll.lib",
+                  "include/specbank_embed.h",
+                  "include/slot_abi.h",
+                  "LICENSE",
+                  "THIRD_PARTY_NOTICES.md",
+                  "README.md",
+              ):
+                  assert (bundle / req).is_file(), f"missing {req} in zip"
+              ver = subprocess.check_output([str(bundle / "bin/specbank.exe"), "--version"], text=True).strip()
+              assert ver == f"specbank {tag[1:]}", f"version mismatch: {ver!r}"
+              subprocess.check_call([str(bundle / "bin/specbank.exe"), "--help"], stdout=subprocess.DEVNULL)
+              # Load DLL in a child process so Windows releases the DLL file lock before TemporaryDirectory cleanup.
+              abi_out = subprocess.check_output(
+                  [
+                      sys.executable,
+                      "-X",
+                      "utf8",
+                      "-c",
+                      (
+                          "import ctypes, sys; "
+                          "lib = ctypes.CDLL(sys.argv[1]); "
+                          "lib.sb_embed_abi_version.restype = ctypes.c_uint32; "
+                          "abi = int(lib.sb_embed_abi_version()); "
+                          "assert abi == 1, f'unexpected ABI version: {abi}'; "
+                          "print(abi)"
+                      ),
+                      str(bundle / "lib/specbank_ffi.dll"),
+                  ],
+                  text=True,
+              ).strip()
+              assert abi_out == "1", f"unexpected ABI output: {abi_out!r}"
+              print(f"WINDOWS_ARCHIVE_FFI_SMOKE_PASS abi={abi_out}")
+          PY
+
+          echo "archive_name=$ARCHIVE_NAME" >> "$GITHUB_OUTPUT"
+          echo "archive_sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows release archive artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-pc-windows-msvc
+          path: dist/${{ steps.pack.outputs.archive_name }}
+          if-no-files-found: error
+
+  attest:
+    name: Verify digests & attest build provenance
+    needs: [package-linux, package-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      sums_sha256: ${{ steps.sums.outputs.sums_sha256 }}
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist-all
+          merge-multiple: true
+
+      - name: Verify pinned build digests & generate SHA256SUMS.txt
+        id: sums
+        env:
+          LINUX_NAME: ${{ needs.package-linux.outputs.archive_name }}
+          LINUX_SHA: ${{ needs.package-linux.outputs.archive_sha256 }}
+          WIN_NAME: ${{ needs.package-windows.outputs.archive_name }}
+          WIN_SHA: ${{ needs.package-windows.outputs.archive_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOT_LINUX="$(sha256sum "dist-all/$LINUX_NAME" | awk '{print $1}')"
+          GOT_WIN="$(sha256sum "dist-all/$WIN_NAME" | awk '{print $1}')"
+          test "$GOT_LINUX" = "$LINUX_SHA"
+          test "$GOT_WIN" = "$WIN_SHA"
+          (
+            cd dist-all
+            LC_ALL=C sha256sum "$LINUX_NAME" "$WIN_NAME" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          test "$(wc -l < dist-all/SHA256SUMS.txt)" -eq 2
+          SUMS_SHA="$(sha256sum dist-all/SHA256SUMS.txt | awk '{print $1}')"
+          cat dist-all/SHA256SUMS.txt
+          echo "sums_sha256=$SUMS_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload SHA256SUMS.txt artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-checksums
+          path: dist-all/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist-all/${{ needs.package-linux.outputs.archive_name }}
+            dist-all/${{ needs.package-windows.outputs.archive_name }}
+            dist-all/SHA256SUMS.txt
+
+  publish:
+    name: Publish GitHub Release
+    needs: [package-linux, package-windows, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts & checksums
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist-all
+          merge-multiple: true
+
+      - name: Re-verify all pinned build & checksum digests before publishing
+        env:
+          LINUX_NAME: ${{ needs.package-linux.outputs.archive_name }}
+          LINUX_SHA: ${{ needs.package-linux.outputs.archive_sha256 }}
+          WIN_NAME: ${{ needs.package-windows.outputs.archive_name }}
+          WIN_SHA: ${{ needs.package-windows.outputs.archive_sha256 }}
+          SUMS_SHA: ${{ needs.attest.outputs.sums_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(sha256sum "dist-all/$LINUX_NAME" | awk '{print $1}')" = "$LINUX_SHA"
+          test "$(sha256sum "dist-all/$WIN_NAME" | awk '{print $1}')" = "$WIN_SHA"
+          test "$(sha256sum dist-all/SHA256SUMS.txt | awk '{print $1}')" = "$SUMS_SHA"
+          (cd dist-all && sha256sum -c SHA256SUMS.txt)
+          echo "PUBLISH_DIGESTS_VERIFIED"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          name: SpecBank ${{ github.ref_name }}
+          body_path: docs/releases/RELEASE_NOTES_${{ github.ref_name }}.md
+          draft: true
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          files: |
+            dist-all/${{ needs.package-linux.outputs.archive_name }}
+            dist-all/${{ needs.package-windows.outputs.archive_name }}
+            dist-all/SHA256SUMS.txt

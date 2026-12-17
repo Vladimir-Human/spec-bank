@@ -1,0 +1,375 @@
+{
+  "schema": "specbank.readme_benchmarks.v1",
+  "version": "0.2.0",
+  "single_host_reported": true,
+  "generated_utc": "2026-12-17T08:37:01Z",
+  "environment": {
+    "os": "Windows 11",
+    "os_build": "10.0.26300",
+    "arch": "AMD64",
+    "cpu_model": "Intel(R) Core(TM) i5-14600K",
+    "cpu_logical_count": 20,
+    "cpu_count": 20,
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "clang": "clang 22.1.8",
+    "python": "Python 3.13.9",
+    "node": "v24.22.3"
+  },
+  "measurement_identity": {
+    "specbank_bin_sha256": "c13c3f8a8b5337af09b4e2887e162cecb8f304bc3f86dba8f038d90311d575fd",
+    "specbank_ffi_sha256": "37744002e140743ff0f1298ca86e81d64c420867b72220fbbd6932046f5a7baf",
+    "runner_sha256": "4846756cb364d02576aece3a320ab280157e26b45178668d79525e8ded10f2ee",
+    "slot_wasm_sha256": {
+      "ru-price-normalizer": "a917f7e789ba42fe6fb3d45ffccb09bffff7534ca60b83ffba883b622acc92c3",
+      "ru-text-hygiene": "ef193f45eb6d05b75deef99e4427aff48d401f57ebd9acc9956a5f5caf276985",
+      "ru-unit-shrinkflation": "aa3a4a7c1b01339f10b1ca54858029de4e4872b3696f51ed56674fdb31fa0b60"
+    },
+    "price_corpus_1000_sha256": "a42bf3c72e252dfeed136a30551f4d1a9214c945cb62028a8d00f12d5ff6ab01",
+    "shrinkflation_corpus_1000_sha256": "ff98ee8ba8272e596d2b33f0fc32599b3115b05a3a6d9a3667c97076969b0aa7",
+    "abba_schedule": "A,B,B,A,B,A,A,B",
+    "quantile_method": "nearest_rank_ceil_p_times_n_minus_1"
+  },
+  "cold_jit": {
+    "samples": 5,
+    "pilot": "ru-price-normalizer",
+    "description": "Fresh Python process: ctypes load + sb_open + first Slot::load Cranelift JIT + F-mode eval (min/median/max across 5 fresh processes; N=5 does not support tail p95)",
+    "open_min_ms": 2.942,
+    "open_median_ms": 3.128,
+    "open_max_ms": 3.246,
+    "first_eval_with_jit_min_ms": 14.226,
+    "first_eval_with_jit_median_ms": 15.113,
+    "first_eval_with_jit_max_ms": 15.727,
+    "total_cold_min_ms": 17.354,
+    "total_cold_median_ms": 18.055,
+    "total_cold_max_ms": 18.816
+  },
+  "core_warm_abba": {
+    "pilot": "ru-price-normalizer",
+    "warm_client_precondition": true,
+    "abba_schedule": "A,B,B,A,B,A,A,B",
+    "python_ffi": {
+      "batch_1": {
+        "canary_on": {
+          "f_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 136.65,
+            "p95_total_us": 147.7,
+            "median_us_per_item": 136.65,
+            "p95_single_item_us": 147.7,
+            "p95_us_per_item": 147.7
+          },
+          "w_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 137.8,
+            "p95_total_us": 152.3,
+            "median_us_per_item": 137.8,
+            "p95_single_item_us": 152.3,
+            "p95_us_per_item": 152.3
+          }
+        },
+        "canary_off": {
+          "f_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 28.0,
+            "p95_total_us": 30.7,
+            "median_us_per_item": 28.0,
+            "p95_single_item_us": 30.7,
+            "p95_us_per_item": 30.7
+          },
+          "w_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 29.55,
+            "p95_total_us": 34.0,
+            "median_us_per_item": 29.55,
+            "p95_single_item_us": 34.0,
+            "p95_us_per_item": 34.0
+          }
+        }
+      },
+      "batch_1000": {
+        "canary_on": {
+          "f_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 139226.45,
+            "p95_total_us": 153830.2,
+            "median_us_per_item": 139.2264,
+            "p95_batch_us_per_item_amortized": 153.8302
+          },
+          "w_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 56383.95,
+            "p95_total_us": 57910.7,
+            "median_us_per_item": 56.3839,
+            "p95_batch_us_per_item_amortized": 57.9107
+          }
+        },
+        "canary_off": {
+          "f_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 26318.15,
+            "p95_total_us": 28343.5,
+            "median_us_per_item": 26.3182,
+            "p95_batch_us_per_item_amortized": 28.3435
+          },
+          "w_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 2110.75,
+            "p95_total_us": 2779.6,
+            "median_us_per_item": 2.1107,
+            "p95_batch_us_per_item_amortized": 2.7796
+          }
+        }
+      }
+    },
+    "python_ipc": {
+      "batch_1": {
+        "canary_on": {
+          "f_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 169.75,
+            "p95_total_us": 273.9,
+            "median_us_per_item": 169.75,
+            "p95_single_item_us": 273.9,
+            "p95_us_per_item": 273.9
+          },
+          "w_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 170.75,
+            "p95_total_us": 224.9,
+            "median_us_per_item": 170.75,
+            "p95_single_item_us": 224.9,
+            "p95_us_per_item": 224.9
+          }
+        },
+        "canary_off": {
+          "f_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 49.5,
+            "p95_total_us": 82.2,
+            "median_us_per_item": 49.5,
+            "p95_single_item_us": 82.2,
+            "p95_us_per_item": 82.2
+          },
+          "w_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 51.2,
+            "p95_total_us": 79.9,
+            "median_us_per_item": 51.2,
+            "p95_single_item_us": 79.9,
+            "p95_us_per_item": 79.9
+          }
+        }
+      },
+      "batch_1000": {
+        "canary_on": {
+          "f_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 135267.5,
+            "p95_total_us": 137414.5,
+            "median_us_per_item": 135.2675,
+            "p95_batch_us_per_item_amortized": 137.4145
+          },
+          "w_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 56458.55,
+            "p95_total_us": 63759.9,
+            "median_us_per_item": 56.4586,
+            "p95_batch_us_per_item_amortized": 63.7599
+          }
+        },
+        "canary_off": {
+          "f_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 26770.15,
+            "p95_total_us": 28311.9,
+            "median_us_per_item": 26.7702,
+            "p95_batch_us_per_item_amortized": 28.3119
+          },
+          "w_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 2204.4,
+            "p95_total_us": 2376.3,
+            "median_us_per_item": 2.2044,
+            "p95_batch_us_per_item_amortized": 2.3763
+          }
+        }
+      }
+    },
+    "node_ipc": {
+      "batch_1": {
+        "canary_on": {
+          "f_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 214.95,
+            "p95_total_us": 268,
+            "median_us_per_item": 214.95,
+            "p95_single_item_us": 268,
+            "p95_us_per_item": 268
+          },
+          "w_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 214.4,
+            "p95_total_us": 262.6,
+            "median_us_per_item": 214.4,
+            "p95_single_item_us": 262.6,
+            "p95_us_per_item": 262.6
+          }
+        },
+        "canary_off": {
+          "f_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 62.9,
+            "p95_total_us": 131.3,
+            "median_us_per_item": 62.9,
+            "p95_single_item_us": 131.3,
+            "p95_us_per_item": 131.3
+          },
+          "w_mode": {
+            "samples": 60,
+            "items_per_call": 1,
+            "median_total_us": 71.35,
+            "p95_total_us": 133.3,
+            "median_us_per_item": 71.35,
+            "p95_single_item_us": 133.3,
+            "p95_us_per_item": 133.3
+          }
+        }
+      },
+      "batch_1000": {
+        "canary_on": {
+          "f_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 158623.8,
+            "p95_total_us": 178040.3,
+            "median_us_per_item": 158.6238,
+            "p95_batch_us_per_item_amortized": 178.0403
+          },
+          "w_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 60098.05,
+            "p95_total_us": 67674,
+            "median_us_per_item": 60.0981,
+            "p95_batch_us_per_item_amortized": 67.674
+          }
+        },
+        "canary_off": {
+          "f_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 27625.85,
+            "p95_total_us": 30546.7,
+            "median_us_per_item": 27.6258,
+            "p95_batch_us_per_item_amortized": 30.5467
+          },
+          "w_mode": {
+            "samples": 16,
+            "items_per_call": 1000,
+            "median_total_us": 1077.25,
+            "p95_total_us": 1510.5,
+            "median_us_per_item": 1.0773,
+            "p95_batch_us_per_item_amortized": 1.5105
+          }
+        }
+      }
+    }
+  },
+  "ru_unit_shrinkflation": {
+    "titles": 1000,
+    "parity_matches": 1000,
+    "parity_total": 1000,
+    "key_order_parity": true,
+    "error_fallbacks_per_1000": 0,
+    "policy_python_routed_per_1000": 50,
+    "policy_python_routed_reason": "multi-span titles re-evaluated in Python for exact float64 math.isclose tie-breaking",
+    "abba_schedule": "A,B,B,A,B,A,A,B",
+    "canary_off": {
+      "warm_client_precondition": true,
+      "canary": false,
+      "samples_per_side": 20,
+      "python_regex_median_ms": 16.874,
+      "python_regex_p95_ms": 24.543,
+      "python_regex_us_per_title": 16.874,
+      "specbank_warm_batch_median_ms": 9.72,
+      "specbank_warm_batch_p95_ms": 14.798,
+      "specbank_warm_batch_us_per_title": 9.72,
+      "speedup_x": 1.74
+    },
+    "canary_on": {
+      "warm_client_precondition": true,
+      "canary": true,
+      "samples_per_side": 20,
+      "python_regex_median_ms": 16.531,
+      "python_regex_p95_ms": 22.585,
+      "python_regex_us_per_title": 16.531,
+      "specbank_warm_batch_median_ms": 65.727,
+      "specbank_warm_batch_p95_ms": 75.599,
+      "specbank_warm_batch_us_per_title": 65.727,
+      "speedup_x": 0.25
+    },
+    "single_call_f_mode_caveat": {
+      "note": "Single-call sb.eval() on custom pilots runs F-mode per call; batch speedup applies only to warm eval_batch().",
+      "canary_off": {
+        "samples": 40,
+        "items_per_call": 1,
+        "median_total_us": 1113.25,
+        "p95_total_us": 1541.1,
+        "median_us_per_item": 1113.25,
+        "p95_single_item_us": 1541.1,
+        "p95_us_per_item": 1541.1
+      },
+      "canary_on": {
+        "samples": 40,
+        "items_per_call": 1,
+        "median_total_us": 1194.4,
+        "p95_total_us": 1672.4,
+        "median_us_per_item": 1194.4,
+        "p95_single_item_us": 1672.4,
+        "p95_us_per_item": 1672.4
+      }
+    }
+  },
+  "humanizer_ru_negative": {
+    "upstream_ref": "humanizer-ru v4.5.0",
+    "verdict": "default_off_recommended",
+    "corpus_kind": "200 synthetic narrow-eligible Russian prose chunks (matching humanizer-ru v4.5.0 5-char narrow subset)",
+    "chunks": 200,
+    "corpus_sha256": "a366788dd656b9ede2c1e8ab1df42c5999dfa773d63f5f70d3a3062a7d0e5969",
+    "observed_fallbacks_in_200_chunks": 0,
+    "documented_unicode_gap_cases": 7,
+    "samples_per_arm": 20,
+    "schedule": "4-way balanced Latin square (5 rounds x 4 permutations = 20 samples/arm)",
+    "python_re_subn_median_ms": 0.155,
+    "python_re_subn_p95_ms": 0.277,
+    "specbank_warm_batch_canary_off_median_ms": 1.244,
+    "specbank_warm_batch_canary_off_p95_ms": 2.177,
+    "specbank_warm_batch_canary_on_median_ms": 12.191,
+    "specbank_warm_batch_canary_on_p95_ms": 13.129,
+    "python_char_loop_median_ms": 5.631,
+    "python_char_loop_p95_ms": 8.807,
+    "re_subn_faster_than_specbank_canary_off_x": 8.05,
+    "re_subn_faster_than_specbank_canary_on_x": 78.86,
+    "specbank_canary_off_faster_than_char_loop_x": 4.53,
+    "char_loop_faster_than_specbank_canary_on_x": 2.17
+  }
+}

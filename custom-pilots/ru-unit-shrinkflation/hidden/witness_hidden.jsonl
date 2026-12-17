@@ -1,0 +1,13 @@
+{"id": "W-SHR-001", "encoding": "utf8", "in": "Набор 500 мл + 250 г + 2 шт", "repeat": null, "expect_ret": 72}
+{"id": "W-SHR-002", "encoding": "utf8", "in": "Молоко 12 уп. по 0,93 л", "repeat": null, "expect_ret": 56}
+{"id": "W-SHR-003", "encoding": "utf8", "in": "Гель 20 г / 100 см2 и 10 г / 24 часа", "repeat": null, "expect_ret": 48}
+{"id": "W-SHR-004", "encoding": "utf8", "in": "AMD ATHLON 3000G и 6PC+8EC", "repeat": null, "expect_ret": 48}
+{"id": "W-SHR-005", "encoding": "utf8", "in": "Коляска грузоподъёмность 22 кг, сумка 350 г", "repeat": null, "expect_ret": 56}
+{"id": "W-SHR-006", "encoding": "utf8", "in": "Куртка весом до 1.5 кг, утеплитель 200 г/м2", "repeat": null, "expect_ret": 48}
+{"id": "W-SHR-007", "encoding": "hex", "in": "c0af", "repeat": null, "expect_ret": -4}
+{"id": "W-SHR-008", "encoding": "hex", "in": "eda080", "repeat": null, "expect_ret": -4}
+{"id": "W-SHR-009", "encoding": "hex", "in": "f4908080", "repeat": null, "expect_ret": -4}
+{"id": "W-SHR-010", "encoding": "hex", "in": "f09f9a", "repeat": null, "expect_ret": -4}
+{"id": "W-SHR-011", "encoding": "repeat", "in": "", "repeat": {"pattern_hex": "7a", "count": 65537}, "expect_ret": -5}
+{"id": "W-SHR-012", "encoding": "repeat", "in": "3120d0bad0b3", "repeat": {"pattern_hex": "20", "count": 30000}, "expect_ret": 56}
+{"id": "W-SHR-013", "encoding": "repeat", "in": "", "repeat": {"pattern_hex": "3120d0b320", "count": 513}, "expect_ret": -2}

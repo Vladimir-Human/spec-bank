@@ -1,0 +1,27 @@
+{
+  "name": "ru-unit-shrinkflation",
+  "lang": "c99",
+  "abi": 1,
+  "caps": 3,
+  "max_in": 65536,
+  "fuel_base": 500000,
+  "fuel_per_byte": 8000,
+  "canary_k": 64,
+  "fuzz_n": 2000,
+  "error_codes": [
+    -2,
+    -4,
+    -5
+  ],
+  "out_kind": "shrinkflation",
+  "input_kind": "utf8",
+  "oracle": {
+    "kind": "python",
+    "script": "bench/ref.py",
+    "sha256": "59172b9fb9ca303578b676262bd9d6161aa6f0b24a9a69749b90792a13d4a9dc"
+  },
+  "laws": [
+    "deterministic",
+    "reject-invalid-utf8"
+  ]
+}

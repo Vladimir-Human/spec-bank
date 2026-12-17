@@ -1,0 +1,15 @@
+{"id": "W-SWM-001", "encoding": "hex", "in": "807060504030201053574d31010001008170605040302010ffffffff27cfdf3b", "repeat": null, "expect_ret": 24}
+{"id": "W-SWM-002", "encoding": "hex", "in": "", "repeat": null, "expect_ret": -1}
+{"id": "W-SWM-003", "encoding": "hex", "in": "a1b2c3d4e5f607", "repeat": null, "expect_ret": -1}
+{"id": "W-SWM-004", "encoding": "hex", "in": "e0ac6824df9b5713", "repeat": null, "expect_ret": 24}
+{"id": "W-SWM-005", "encoding": "hex", "in": "e1ac6824df9b5713ababababababababababababababababababab", "repeat": null, "expect_ret": 24}
+{"id": "W-SWM-006", "encoding": "hex", "in": "e2ac6824df9b5713cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "repeat": null, "expect_ret": 24}
+{"id": "W-SWM-007", "encoding": "hex", "in": "213344556677889953574d310101110022334455667788990f00000068696464656e2d6f6b2d6672616d6575260bafee", "repeat": null, "expect_ret": 48}
+{"id": "W-SWM-008", "encoding": "hex", "in": "213344556677889953574d310101110022334455667788990f00000068696464656e2d6f6b2d6672616d6575260bafdddddddddddddddddddddddddddddddd", "repeat": null, "expect_ret": 48}
+{"id": "W-SWM-009", "encoding": "hex", "in": "213344556677889953574d310101110022334455667788990f00000068696464656e2d6f6b2d6672616d6575260bafcccccccccccccccccccccccccccccccccccccccccccccccc", "repeat": null, "expect_ret": 48}
+{"id": "W-SWM-010", "encoding": "hex", "in": "df9b5713e0ac682453574d3101021300e09b5713e0ac68240000000010696225", "repeat": null, "expect_ret": 48}
+{"id": "W-SWM-011", "encoding": "hex", "in": "000000000000000053574d310101170000000000000000000b0000007a65726f2d7265706c61796bdd797d", "repeat": null, "expect_ret": 24}
+{"id": "W-SWM-012", "encoding": "hex", "in": "ffffffffffffffff53574d3101001d00ffffffffffffffff0a0000006d61782d7265706c6179a30c42ac", "repeat": null, "expect_ret": 24}
+{"id": "W-SWM-013", "encoding": "hex", "in": "feffffffffffffff53574d3101001f00ffffffffffffffff060000006d61782d6f6bd5dba31c", "repeat": null, "expect_ret": 48}
+{"id": "W-SWM-014", "encoding": "hex", "in": "080706050403020153574d3101042500090706050403020109000000727376642d666c6167e3f41d37", "repeat": null, "expect_ret": 24}
+{"id": "W-SWM-015", "encoding": "hex", "in": "020304050607080953574d310100290003030405060708090c0000006f6e652d627974652d6f6666615798", "repeat": null, "expect_ret": 24}
