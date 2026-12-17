@@ -36,7 +36,7 @@ path = "src/main.rs"
 
 [dependencies]
 wasmtime   = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std"] }
-wasmparser = "0.263.0"
+wasmparser = "0.264.0"
 wat        = "1.263.0"  # pure Rust, evil fixtures (wasm-tools line matching wasmparser 0.263)
 sha2       = "0.10.9"
 crc32fast  = "1.5.6"
