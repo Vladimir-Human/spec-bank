@@ -140,10 +140,19 @@ typedef char sb_check_off_err_code[(offsetof(SbEvalMeta, err_code) == 60) ? 1 : 
 
 /* START_BLOCK_EXPORTS
  * Memory & Concurrency Contract:
- *   - All input and output buffers are caller-owned. Output pointers (out_buf, written_out,
- *     meta_out) MUST NOT overlap each other (rejected with SB_RC_BAD_ARG). Input bytes
- *     (in_ptr / batch_in) are fully copied before writing output buffers, so caller-owned
- *     in_ptr == out_buf in-place reuse is safe.
+ *   - All input and output buffers are caller-owned. Every non-empty input slice (ptr, len > 0)
+ *     must point to a valid, initialized, readable allocation of at least len bytes that remains
+ *     live and unmodified by any other thread during the call (zero-length inputs may pass NULL).
+ *   - Every required out-scalar pointer and every non-zero-capacity output buffer (ptr, cap > 0)
+ *     must point to a valid, properly aligned, writable allocation of at least its required size,
+ *     not concurrently read or written by any other thread during the call (zero-capacity size
+ *     probes may pass NULL with cap == 0). Runtime null, alignment, overflow, and overlap checks
+ *     cannot prove caller pointer liveness, allocation bounds, or cross-thread synchronization.
+ *   - Writable output pointers (e.g., out_buf, written_out, meta_out) MUST NOT overlap each other
+ *     (rejected with SB_RC_BAD_ARG). All input bytes (pilot, in_ptr, batch_in) are fully read and
+ *     consumed into Rust memory before writing any output buffer or scalar, so caller-owned
+ *     in-place buffer reuse on the calling thread (e.g., in_ptr == out_buf or batch_in == batch_out)
+ *     is safe after input consumption; concurrent external mutation of inputs remains UB.
  *   - sb_handle_t is safe for concurrent sb_eval/sb_eval_batch/sb_reload/sb_status_json calls
  *     from multiple threads (internally synchronized). Do not race sb_close(h) against callers
  *     expecting h to remain valid; concurrent new lookups after sb_close return SB_RC_INVALID_HANDLE.

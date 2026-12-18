@@ -4,8 +4,8 @@
 - Format & lint: `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - Fast inner-loop verify (partial; never emits full PASS): `node verify.mjs --quick`
 - Local verify without UI E2E (partial; requires `--ui` for full PASS): `node verify.mjs`
-- Read-only CI gate (prebuilt release binary + 135/135 GRACE trace + V8 parity + 3-impl golden, zero `.grace/evidence/` writes): `node verify.mjs --ci`
-- Full EBT verification & evidence publication (`154/154` tests + `135/135` invariants + Playwright UI E2E): `node verify.mjs --ui`
+- Read-only CI gate (prebuilt release binary + 135/135 GRACE trace reporting `mapped` vs live-`verified` separately + V8 parity + 3-impl golden + optional FFI provenance binding, zero `.grace/evidence/` writes): `node verify.mjs --ci [--expected-ffi-sha256 <64-hex>] [--ffi-provenance <path>] [--expected-target <triple>]`
+- Full EBT verification & evidence publication (`164/164` tests + `135/135` invariants + Playwright UI E2E): `node verify.mjs --ui`
 
 ## Hard Invariants & Toolchain
 - **LLVM Clang `>= 20` + `wasm-ld`:** required for freestanding C99-to-WASM builds (`SPECBANK_CLANG`); Apple Clang is rejected.

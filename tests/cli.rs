@@ -2443,13 +2443,28 @@ const cliSha = 'c'.repeat(64);
 const ffiA = 'd'.repeat(64);
 const ffiB = 'e'.repeat(64);
 
-// 1. CLI arg parser accepts valid --expected-ffi-sha256 & --ffi-provenance, rejects malformed/duplicates
-const okCli = m.parseVerifyCliArgs(['--ci', '--expected-ffi-sha256', ffiA.toUpperCase(), '--ffi-provenance', join(dir, 'p.json')]);
+// 1. CLI arg parser accepts valid --expected-ffi-sha256, --ffi-provenance & --expected-target, rejects malformed/duplicates/unknown
+const hostTarget = m.detectHostTarget();
+assert.ok(typeof hostTarget === 'string' && hostTarget.length > 0 && hostTarget !== 'unknown', `bad hostTarget: ${hostTarget}`);
+const wrongTarget = hostTarget === 'aarch64-unknown-linux-gnu'
+  ? 'x86_64-pc-windows-msvc'
+  : 'aarch64-unknown-linux-gnu';
+
+const okCli = m.parseVerifyCliArgs([
+  '--ci',
+  '--expected-ffi-sha256', ffiA.toUpperCase(),
+  '--ffi-provenance', join(dir, 'p.json'),
+  '--expected-target', hostTarget,
+]);
 assert.equal(okCli.error, null);
 assert.equal(okCli.expectedFfiSha256, ffiA);
+assert.equal(okCli.expectedTarget, hostTarget);
 assert.ok(m.parseVerifyCliArgs(['--ci', '--expected-ffi-sha256', 'not-hex']).error);
 assert.ok(m.parseVerifyCliArgs(['--ci', '--expected-ffi-sha256', ffiA, '--expected-ffi-sha256', ffiA]).error);
 assert.ok(m.parseVerifyCliArgs(['--ci', '--ffi-provenance', '']).error);
+assert.ok(m.parseVerifyCliArgs(['--ci', '--expected-target', 'unknown']).error, 'unknown target must be rejected');
+assert.ok(m.parseVerifyCliArgs(['--ci', '--expected-target', 'bad']).error, 'malformed target must be rejected');
+assert.ok(m.parseVerifyCliArgs(['--ci', '--expected-target', hostTarget, '--expected-target', hostTarget]).error);
 
 // 2. --ci without explicit binding MUST label FFI provenance `unchecked` and never fabricate expectedSha256
 const ciUnchecked = m.verifyFfiProvenance({
@@ -2494,17 +2509,18 @@ const ciExpMismatch = m.verifyFfiProvenance({
 assert.equal(ciExpMismatch.status, 'fail');
 assert.equal(ciExpMismatch.ok, false);
 
-// 4. --ci with provenance JSON validates sourceSha256, target, profile, binarySha256, and ffiBinarySha256
+// 4. --ci with provenance JSON strictly validates schema, sourceSha256, host target, profile, binarySha256, and ffiBinarySha256
 const provFile = join(dir, 'prov.json');
 writeFileSync(provFile, JSON.stringify({
+  schema: m.FFI_PROVENANCE_SCHEMA,
   sourceSha256: srcA,
-  target: 'x86_64-pc-windows-msvc',
+  target: hostTarget,
   profile: 'release',
   binarySha256: cliSha,
   ffiBinarySha256: ffiA,
 }), 'utf8');
 const loaded = m.loadFfiProvenanceFile(provFile);
-assert.equal(loaded.ok, true);
+assert.equal(loaded.ok, true, loaded.error || '');
 
 const ciProvOk = m.verifyFfiProvenance({
   mode: 'ci',
@@ -2512,12 +2528,94 @@ const ciProvOk = m.verifyFfiProvenance({
   actualAfterSha256: ffiA,
   expectedSha256: ffiA,
   provenance: loaded.provenance,
+  expectedTarget: hostTarget,
   fullSourceSha256Before: srcA,
   fullSourceSha256After: srcA,
   cliBinarySha256: cliSha,
 });
-assert.equal(ciProvOk.status, 'verified');
-assert.equal(ciProvOk.target, 'x86_64-pc-windows-msvc');
+assert.equal(ciProvOk.status, 'verified', JSON.stringify(ciProvOk.notes));
+assert.equal(ciProvOk.target, hostTarget);
+
+// Missing schema or bogus schema MUST fail closed in both loadFfiProvenanceFile and verifyFfiProvenance
+const noSchemaFile = join(dir, 'prov-no-schema.json');
+writeFileSync(noSchemaFile, JSON.stringify({
+  sourceSha256: srcA,
+  target: hostTarget,
+  profile: 'release',
+  binarySha256: cliSha,
+  ffiBinarySha256: ffiA,
+}), 'utf8');
+assert.equal(m.loadFfiProvenanceFile(noSchemaFile).ok, false, 'missing schema must fail closed');
+
+const bogusSchemaFile = join(dir, 'prov-bogus-schema.json');
+writeFileSync(bogusSchemaFile, JSON.stringify({
+  schema: 'bogus.schema.v999',
+  sourceSha256: srcA,
+  target: hostTarget,
+  profile: 'release',
+  binarySha256: cliSha,
+  ffiBinarySha256: ffiA,
+}), 'utf8');
+assert.equal(m.loadFfiProvenanceFile(bogusSchemaFile).ok, false, 'bogus schema must fail closed');
+const ciBogusSchema = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  provenance: { ...loaded.provenance, schema: 'bogus.schema.v999' },
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciBogusSchema.status, 'fail');
+assert.equal(ciBogusSchema.ok, false);
+
+// Target "unknown" and cross-OS/arch target mismatches MUST fail closed
+const unknownTargetFile = join(dir, 'prov-unknown-target.json');
+writeFileSync(unknownTargetFile, JSON.stringify({
+  schema: m.FFI_PROVENANCE_SCHEMA,
+  sourceSha256: srcA,
+  target: 'unknown',
+  profile: 'release',
+  binarySha256: cliSha,
+  ffiBinarySha256: ffiA,
+}), 'utf8');
+assert.equal(m.loadFfiProvenanceFile(unknownTargetFile).ok, false, 'unknown target must fail closed');
+
+const ciCrossTargetDefault = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  provenance: { ...loaded.provenance, target: wrongTarget },
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciCrossTargetDefault.status, 'fail', 'cross-OS/arch target must fail against default hostTarget');
+assert.ok(ciCrossTargetDefault.notes.some((n) => n.includes('target mismatch')));
+
+const ciCrossTargetSynthetic = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  provenance: { ...loaded.provenance, target: 'aarch64-unknown-linux-gnu' },
+  hostTarget: 'x86_64-pc-windows-msvc',
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciCrossTargetSynthetic.status, 'fail');
+assert.ok(ciCrossTargetSynthetic.notes.some((n) => n.includes('target mismatch')));
+
+const ciBadExpectedTarget = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  expectedTarget: wrongTarget,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciBadExpectedTarget.status, 'fail', '--expected-target disagreeing with host must fail closed');
 
 // Producer sourceSha256 mismatch MUST fail even when DLL bytes match
 const ciProvSrcBad = m.verifyFfiProvenance({
@@ -2617,4 +2715,163 @@ console.log('FFI_PROVENANCE_GUARDS_OK');
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("FFI_PROVENANCE_GUARDS_OK"));
+}
+
+#[test]
+fn cli_verify_ci_separates_mapped_and_verified_requirements() {
+    let verify_path = repo_root().join("verify.mjs");
+    let script = r#"
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const m = await import(pathToFileURL(process.env.VERIFY_MJS_PATH).href);
+const root = dirname(process.env.VERIFY_MJS_PATH);
+
+const reqParsed = m.parseRequirementsXml(readFileSync(join(root, '.grace/context/requirements.xml'), 'utf8'));
+const graphParsed = m.parseGraphXml(readFileSync(join(root, '.grace/graph/index.xml'), 'utf8'));
+const verifParsed = m.parseVerificationXml(readFileSync(join(root, '.grace/verification/index.xml'), 'utf8'));
+const hash = '0123456789abcdef';
+const ts = '2026-12-18T22:00:00.000Z';
+const runtimeText = [
+  m.formatRuntimeVerdict(ts, 'R-DIFF.v8-parity', true, 'pilots=3/3', hash),
+  m.formatRuntimeVerdict(ts, 'R-EVIDENCE.runtime-log', true, 'mode=ci verdict=PASS', hash),
+].join('\n') + '\n';
+const runtimeParsed = m.parseRuntimeLog(runtimeText, hash);
+
+// --ci static trace MUST report mapped and verified separately in requirements[]
+const ciTrace = m.traceGraceStatic(reqParsed, graphParsed, verifParsed, runtimeParsed, { requireUiLog: false });
+const ciRows = m.summarizeRequirementRows(ciTrace.reqStates);
+
+const rAbi = ciRows.find((r) => r.id === 'R-ABI');
+assert.ok(rAbi, 'R-ABI must exist');
+assert.equal(rAbi.state, 'mapped');
+assert.ok(rAbi.mapped >= 1 && rAbi.mapped === rAbi.total, `expected mapped-only R-ABI, got ${JSON.stringify(rAbi)}`);
+assert.equal(rAbi.verified, 0, `mapped-only R-ABI MUST have verified === 0, got ${JSON.stringify(rAbi)}`);
+
+const rDiff = ciRows.find((r) => r.id === 'R-DIFF');
+assert.ok(rDiff, 'R-DIFF must exist');
+assert.equal(rDiff.verified, 1, `R-DIFF has 1 log-verified invariant (v8-parity), got ${JSON.stringify(rDiff)}`);
+assert.equal(rDiff.mapped, 3, `R-DIFF has 3 test-mapped invariants, got ${JSON.stringify(rDiff)}`);
+assert.equal(rDiff.total, 4);
+
+const sumVerified = ciRows.reduce((acc, r) => acc + r.verified, 0);
+const sumMapped = ciRows.reduce((acc, r) => acc + r.mapped, 0);
+assert.equal(sumVerified, ciTrace.invCounts.verified, 'sum(requirements[].verified) must equal invariants.verified');
+assert.equal(sumMapped, ciTrace.invCounts.mapped, 'sum(requirements[].mapped) must equal invariants.mapped');
+
+// Normal mode trace MUST also emit mapped === 0 alongside verified counts
+const normalRows = m.summarizeRequirementRows([
+  {
+    id: 'R-SYNTH',
+    status: 'accepted',
+    state: 'verified',
+    invariants: [{ state: 'verified' }, { state: 'verified' }],
+  },
+]);
+assert.deepEqual(normalRows, [{ id: 'R-SYNTH', status: 'accepted', state: 'verified', verified: 2, mapped: 0, total: 2 }]);
+console.log('CI_MAPPED_VERIFIED_SEPARATION_OK');
+"#;
+    let out = Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .env("VERIFY_MJS_PATH", &verify_path)
+        .output()
+        .expect("run node ci mapped/verified check");
+    assert!(
+        out.status.success(),
+        "ci mapped/verified check failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("CI_MAPPED_VERIFIED_SEPARATION_OK"));
+}
+
+#[test]
+fn cli_verify_rejects_shrunk_evil_fixtures_and_builtin_mutants() {
+    let tmp = TempState::new("verify-shrinkage");
+    let root = repo_root();
+    let bundle = tmp.path().join("specbank-bundle");
+    let exe_name = if cfg!(windows) {
+        "specbank.exe"
+    } else {
+        "specbank"
+    };
+
+    fs::create_dir_all(bundle.join("bin")).unwrap();
+    fs::create_dir_all(bundle.join("include")).unwrap();
+    fs::copy(sb_bin(), bundle.join("bin").join(exe_name)).unwrap();
+    fs::copy(
+        root.join("include/slot_abi.h"),
+        bundle.join("include/slot_abi.h"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("include/specbank_embed.h"),
+        bundle.join("include/specbank_embed.h"),
+    )
+    .unwrap();
+    copy_tree_filtered(&root.join("pilots"), &bundle.join("pilots"));
+    copy_tree_filtered(&root.join("fixtures"), &bundle.join("fixtures"));
+    copy_tree_filtered(&root.join("sdk"), &bundle.join("sdk"));
+
+    let outside_cwd = tmp.path().join("outside-cwd");
+    fs::create_dir_all(&outside_cwd).unwrap();
+    let bundle_bin = bundle.join("bin").join(exe_name);
+
+    // 1) Delete 1 required evil fixture -> `specbank verify --quick --json` MUST fail closed (exit 3, ERR_TAMPERED)
+    let mem_grow = bundle.join("fixtures/evil/mem_grow.wat");
+    let saved_mem_grow = fs::read(&mem_grow).unwrap();
+    fs::remove_file(&mem_grow).unwrap();
+    let mut cmd_evil = Command::new(&bundle_bin);
+    cmd_evil
+        .current_dir(&outside_cwd)
+        .arg("--state")
+        .arg(tmp.path().join("state-missing-evil"))
+        .env_remove("SPECBANK_NO_WRITE_EVIDENCE")
+        .args(["--seed", "0000000000001337", "verify", "--quick", "--json"]);
+    let res_evil = run_cmd_bounded(
+        cmd_evil,
+        std::time::Duration::from_secs(120),
+        "verify --quick missing required evil fixture",
+    );
+    assert_eq!(
+        res_evil.code, 3,
+        "missing required evil fixture must exit 3; stdout={} stderr={}",
+        res_evil.stdout, res_evil.stderr
+    );
+    let je = res_evil.json();
+    assert_eq!(je["error_code"], "ERR_TAMPERED");
+    assert!(
+        je["detail"].as_str().unwrap_or("").contains("mem_grow.wat"),
+        "detail must mention missing fixture mem_grow.wat: {je}"
+    );
+    fs::write(&mem_grow, &saved_mem_grow).unwrap();
+
+    // 2) Delete 1 required built-in mutant (m2.c) -> `specbank verify --quick --json` MUST fail closed (exit 3, ERR_TAMPERED)
+    let m2 = bundle.join("pilots/ru-price-normalizer/mutants/m2.c");
+    fs::remove_file(&m2).unwrap();
+    let mut cmd_mut = Command::new(&bundle_bin);
+    cmd_mut
+        .current_dir(&outside_cwd)
+        .arg("--state")
+        .arg(tmp.path().join("state-missing-mutant"))
+        .env_remove("SPECBANK_NO_WRITE_EVIDENCE")
+        .args(["--seed", "0000000000001337", "verify", "--quick", "--json"]);
+    let res_mut = run_cmd_bounded(
+        cmd_mut,
+        std::time::Duration::from_secs(120),
+        "verify --quick missing required built-in mutant",
+    );
+    assert_eq!(
+        res_mut.code, 3,
+        "missing required built-in mutant m2.c must exit 3; stdout={} stderr={}",
+        res_mut.stdout, res_mut.stderr
+    );
+    let jm = res_mut.json();
+    assert_eq!(jm["error_code"], "ERR_TAMPERED");
+    assert!(
+        jm["detail"].as_str().unwrap_or("").contains("m2.c"),
+        "detail must mention missing mutant m2.c: {jm}"
+    );
 }

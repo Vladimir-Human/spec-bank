@@ -28,8 +28,8 @@
 // runThreeImplGolden, evaluateThreeImplPilot: Runs ref.py --golden and ref.mjs --golden and requires Rust G1 agreement for all 3 pilots.
 // checkWebNoInnerHtml: Static grep asserting zero innerHTML/outerHTML/insertAdjacentHTML/document.write/eval/new Function in web/.
 // sanitizeVerdictDetail, formatRuntimeVerdict, parseRuntimeLog, appendRuntimeVerdicts: Single-line verified runtime verdict serializer, parser, and torn-tail-safe appender.
-// traceGrace, traceGraceStatic, appendHistory: Fail-closed GRACE invariant/requirement rollup (live & read-only CI static symbol verification) and true append-only history writer.
-// parseVerifyCliArgs, loadFfiProvenanceFile, verifyFfiProvenance: Explicit FFI native library digest/provenance binding (never self-hashing consumer DLL as expected; `unchecked` in --ci without binding).
+// traceGrace, traceGraceStatic, summarizeRequirementRows, appendHistory: Fail-closed GRACE invariant/requirement rollup (live & read-only CI static symbol verification, keeping mapped separate from verified) and true append-only history writer.
+// parseVerifyCliArgs, detectHostTarget, loadFfiProvenanceFile, verifyFfiProvenance: Explicit FFI native library digest/schema/target provenance binding (never self-hashing consumer DLL as expected; `unchecked` in --ci without binding).
 // main, isMain: End-to-end orchestrator writing evidence.json, latest.json, history.jsonl, runtime.log (or isolated temp dir under --ci) and exiting 0 iff ok.
 // END_MODULE_MAP
 
@@ -1082,10 +1082,53 @@ function runScriptSuite(file, cmd, scriptArgs, passLineRe, sentinelRe) {
 }
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+export const FFI_PROVENANCE_SCHEMA = 'specbank.build-provenance.v1';
+const TARGET_TRIPLE_RE = /^[A-Za-z0-9_]+-[A-Za-z0-9_]+-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)?$/;
+const MIN_BUILTIN_NEGATIVE_PROOFS = 25;
+const MIN_BUILTIN_MUTANTS = 9;
 
 function normalizeSha256Hex(v) {
   if (typeof v !== 'string' || !SHA256_HEX_RE.test(v)) return null;
   return v.toLowerCase();
+}
+
+function normalizeTargetTriple(v) {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  if (trimmed.length === 0 || trimmed.length > 128) return null;
+  if (trimmed.toLowerCase() === 'unknown') return null;
+  if (!TARGET_TRIPLE_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+let cachedHostTarget = undefined;
+export function detectHostTarget() {
+  if (cachedHostTarget !== undefined) return cachedHostTarget;
+  const rustcRes = runCommand('rustc', ['-vV'], { timeout: 10_000 });
+  if (rustcRes.status === 0 && rustcRes.stdout) {
+    for (const line of rustcRes.stdout.split(/\r?\n/)) {
+      if (line.startsWith('host:')) {
+        const parsed = normalizeTargetTriple(line.slice('host:'.length));
+        if (parsed) {
+          cachedHostTarget = parsed;
+          return cachedHostTarget;
+        }
+      }
+    }
+  }
+  let inferred = null;
+  if (process.platform === 'win32') {
+    if (process.arch === 'x64') inferred = 'x86_64-pc-windows-msvc';
+    else if (process.arch === 'arm64') inferred = 'aarch64-pc-windows-msvc';
+  } else if (process.platform === 'linux') {
+    if (process.arch === 'x64') inferred = 'x86_64-unknown-linux-gnu';
+    else if (process.arch === 'arm64') inferred = 'aarch64-unknown-linux-gnu';
+  } else if (process.platform === 'darwin') {
+    if (process.arch === 'x64') inferred = 'x86_64-apple-darwin';
+    else if (process.arch === 'arm64') inferred = 'aarch64-apple-darwin';
+  }
+  cachedHostTarget = inferred;
+  return cachedHostTarget;
 }
 
 function hashFileSha256(filePath) {
@@ -1102,6 +1145,7 @@ export function parseVerifyCliArgs(args) {
   let wantHelp = false;
   let expectedFfiSha256 = null;
   let ffiProvenancePath = null;
+  let expectedTarget = null;
 
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
@@ -1133,6 +1177,18 @@ export function parseVerifyCliArgs(args) {
         return { error: '--ffi-provenance requires a non-empty file path' };
       }
       ffiProvenancePath = raw;
+    } else if (a === '--expected-target' || a.startsWith('--expected-target=')) {
+      if (expectedTarget !== null) {
+        return { error: 'Duplicate --expected-target argument' };
+      }
+      const raw = a.startsWith('--expected-target=')
+        ? a.slice('--expected-target='.length)
+        : args[++i];
+      const norm = normalizeTargetTriple(raw);
+      if (!norm) {
+        return { error: '--expected-target requires a valid non-unknown Rust target triple (e.g. x86_64-unknown-linux-gnu)' };
+      }
+      expectedTarget = norm;
     } else {
       return { error: `Unknown argument: ${a}` };
     }
@@ -1149,6 +1205,7 @@ export function parseVerifyCliArgs(args) {
     wantHelp,
     expectedFfiSha256,
     ffiProvenancePath,
+    expectedTarget,
   };
 }
 
@@ -1165,11 +1222,16 @@ export function loadFfiProvenanceFile(filePath) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, provenance: null, error: 'FFI provenance JSON must be an object' };
   }
+  if (parsed.schema !== FFI_PROVENANCE_SCHEMA) {
+    return {
+      ok: false,
+      provenance: null,
+      error: `FFI provenance schema must be '${FFI_PROVENANCE_SCHEMA}' (got ${JSON.stringify(parsed.schema ?? null)})`,
+    };
+  }
   const sourceSha256 = normalizeSha256Hex(parsed.sourceSha256);
   const ffiBinarySha256 = normalizeSha256Hex(parsed.ffiBinarySha256);
-  const target = typeof parsed.target === 'string' && parsed.target.trim().length > 0 && parsed.target.length <= 128
-    ? parsed.target.trim()
-    : null;
+  const target = normalizeTargetTriple(parsed.target);
   const profile = parsed.profile === undefined || parsed.profile === null
     ? null
     : (typeof parsed.profile === 'string' && parsed.profile.trim().length > 0 ? parsed.profile.trim() : '');
@@ -1184,7 +1246,7 @@ export function loadFfiProvenanceFile(filePath) {
     return { ok: false, provenance: null, error: 'FFI provenance missing valid 64-hex ffiBinarySha256' };
   }
   if (!target) {
-    return { ok: false, provenance: null, error: 'FFI provenance missing non-empty target' };
+    return { ok: false, provenance: null, error: 'FFI provenance missing valid non-unknown target triple' };
   }
   if (profile === '') {
     return { ok: false, provenance: null, error: 'FFI provenance profile must be a non-empty string when present' };
@@ -1194,7 +1256,7 @@ export function loadFfiProvenanceFile(filePath) {
   }
   return {
     ok: true,
-    provenance: { sourceSha256, target, profile, binarySha256, ffiBinarySha256 },
+    provenance: { schema: parsed.schema, sourceSha256, target, profile, binarySha256, ffiBinarySha256 },
     error: null,
   };
 }
@@ -1207,6 +1269,8 @@ export function verifyFfiProvenance({
   expectedSha256 = null,
   provenance = null,
   provenanceError = null,
+  expectedTarget = null,
+  hostTarget = detectHostTarget(),
   fullSourceSha256Before,
   fullSourceSha256After,
   cliBinarySha256 = null,
@@ -1216,6 +1280,8 @@ export function verifyFfiProvenance({
   const normAfter = normalizeSha256Hex(actualAfterSha256);
   const normBuilt = builtSha256 === null ? null : normalizeSha256Hex(builtSha256);
   const normExpected = expectedSha256 === null ? null : normalizeSha256Hex(expectedSha256);
+  const normExpectedTarget = expectedTarget === null ? null : normalizeTargetTriple(expectedTarget);
+  const normHostTarget = hostTarget === null ? null : normalizeTargetTriple(hostTarget);
   const hasExplicitExpected = expectedSha256 !== null;
   const hasProvenance = provenance !== null || provenanceError !== null;
 
@@ -1227,6 +1293,13 @@ export function verifyFfiProvenance({
 
   if (hasExplicitExpected && !normExpected) {
     notes.push('FFI provenance: --expected-ffi-sha256 is not a valid 64-hex SHA-256 digest');
+  }
+  if (expectedTarget !== null) {
+    if (!normExpectedTarget) {
+      notes.push('FFI provenance: --expected-target is not a valid non-unknown target triple');
+    } else if (normHostTarget && normExpectedTarget !== normHostTarget) {
+      notes.push(`FFI provenance expected-target mismatch with host: expected=${normExpectedTarget} host=${normHostTarget}`);
+    }
   }
   if (provenanceError) {
     notes.push(`FFI provenance: ${provenanceError}`);
@@ -1253,14 +1326,24 @@ export function verifyFfiProvenance({
   let provSource = null;
   let provTarget = null;
   if (provenance !== null) {
+    if (provenance.schema !== FFI_PROVENANCE_SCHEMA) {
+      notes.push(`FFI provenance JSON schema must be '${FFI_PROVENANCE_SCHEMA}' (got ${JSON.stringify(provenance.schema ?? null)})`);
+    }
     provExpected = normalizeSha256Hex(provenance.ffiBinarySha256);
     provSource = normalizeSha256Hex(provenance.sourceSha256);
-    provTarget = typeof provenance.target === 'string' && provenance.target.trim().length > 0
-      ? provenance.target.trim()
-      : null;
+    provTarget = normalizeTargetTriple(provenance.target);
     if (!provExpected) notes.push('FFI provenance JSON missing valid 64-hex ffiBinarySha256');
     if (!provSource) notes.push('FFI provenance JSON missing valid 64-hex sourceSha256');
-    if (!provTarget) notes.push('FFI provenance JSON missing non-empty target');
+    if (!provTarget) {
+      notes.push('FFI provenance JSON missing valid non-unknown target triple');
+    } else {
+      const wantTarget = normExpectedTarget ?? normHostTarget;
+      if (!wantTarget) {
+        notes.push('FFI provenance: unable to determine expected host target triple (pass --expected-target)');
+      } else if (provTarget !== wantTarget) {
+        notes.push(`FFI provenance target mismatch: producer=${provTarget} expected=${wantTarget}`);
+      }
+    }
     if (provenance.profile != null && provenance.profile !== 'release') {
       notes.push(`FFI provenance JSON profile must be 'release' (got ${String(provenance.profile)})`);
     }
@@ -1312,7 +1395,7 @@ export function verifyFfiProvenance({
     actualSha256: normAfter ?? normBefore,
     expectedSha256: status === 'unchecked' ? null : boundExpected,
     sourceSha256: status === 'unchecked' ? null : boundSource,
-    target: status === 'unchecked' ? null : provTarget,
+    target: status === 'unchecked' ? null : (provTarget ?? normExpectedTarget ?? null),
     notes,
   };
 }
@@ -2081,6 +2164,16 @@ export function traceGraceStatic(reqParsed, graphParsed, verifParsed, runtimePar
     mappedTestsCount: verifParsed.tests.length,
   };
 }
+export function summarizeRequirementRows(reqStates) {
+  return reqStates.map((r) => ({
+    id: r.id,
+    status: r.status,
+    state: r.state,
+    verified: r.invariants.filter((i) => i.state === 'verified').length,
+    mapped: r.invariants.filter((i) => i.state === 'mapped').length,
+    total: r.invariants.length,
+  }));
+}
 // END_BLOCK_TRACE
 
 // START_BLOCK_MAIN
@@ -2100,13 +2193,25 @@ function printTable(record) {
     console.log(`  invariants: ${record.invariants.verified}/${record.invariants.total} verified, ${record.invariants.gapOnly} gap-only, ${record.invariants.untraced} untraced, ${record.invariants.stale} stale, ${record.invariants.failing} failing`);
   }
   console.log('');
-  console.log('ID                    STATUS     STATE      INVARIANTS');
-  console.log('--------------------  ---------  ---------  ----------');
-  for (const r of record.requirements) {
-    const idCol = r.id.padEnd(20);
-    const stCol = r.status.padEnd(9);
-    const rsCol = r.state.padEnd(9);
-    console.log(`${idCol}  ${stCol}  ${rsCol}  ${r.verified}/${r.total}`);
+  if (record.mode === 'ci') {
+    console.log('ID                    STATUS     STATE      VERIFIED/MAPPED/TOTAL');
+    console.log('--------------------  ---------  ---------  ---------------------');
+    for (const r of record.requirements) {
+      const idCol = r.id.padEnd(20);
+      const stCol = r.status.padEnd(9);
+      const rsCol = r.state.padEnd(9);
+      console.log(`${idCol}  ${stCol}  ${rsCol}  ${r.verified}v+${r.mapped ?? 0}m/${r.total}`);
+    }
+  } else {
+    console.log('ID                    STATUS     STATE      INVARIANTS');
+    console.log('--------------------  ---------  ---------  ----------');
+    for (const r of record.requirements) {
+      const idCol = r.id.padEnd(20);
+      const stCol = r.status.padEnd(9);
+      const rsCol = r.state.padEnd(9);
+      const cell = (r.mapped ?? 0) > 0 ? `${r.verified}v+${r.mapped}m/${r.total}` : `${r.verified}/${r.total}`;
+      console.log(`${idCol}  ${stCol}  ${rsCol}  ${cell}`);
+    }
   }
   if (record.notes.length > 0) {
     console.log('\nBlocking notes:');
@@ -2135,10 +2240,10 @@ function main() {
     process.exit(2);
   }
   if (cli.wantHelp) {
-    console.log('Usage: node verify.mjs [--ui] [--json] [--quick] [--ci] [--expected-ffi-sha256 <64-hex>] [--ffi-provenance <path>]');
+    console.log('Usage: node verify.mjs [--ui] [--json] [--quick] [--ci] [--expected-ffi-sha256 <64-hex>] [--ffi-provenance <path>] [--expected-target <triple>]');
     process.exit(0);
   }
-  const { wantJson, wantUi, wantQuick, wantCi, expectedFfiSha256, ffiProvenancePath } = cli;
+  const { wantJson, wantUi, wantQuick, wantCi, expectedFfiSha256, ffiProvenancePath, expectedTarget } = cli;
   const provLoad = ffiProvenancePath !== null ? loadFfiProvenanceFile(ffiProvenancePath) : null;
 
   const startedAt = new Date().toISOString();
@@ -2472,9 +2577,9 @@ function main() {
           }
         }
       }
-      const evidenceProofsOk = negTotal > 0 && negPass === negTotal
+      const evidenceProofsOk = negTotal >= MIN_BUILTIN_NEGATIVE_PROOFS && negPass === negTotal
         && secTotal > 0 && secPass === secTotal
-        && mutTotal > 0 && mutKilled === mutTotal;
+        && mutTotal >= MIN_BUILTIN_MUTANTS && mutKilled === mutTotal;
       if (!evidenceProofsOk) {
         notes.push(`evidence proof counts incomplete: negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal}`);
       }
@@ -2497,6 +2602,7 @@ function main() {
         expectedSha256: expectedFfiSha256,
         provenance: provLoad?.provenance ?? null,
         provenanceError: provLoad?.error ?? null,
+        expectedTarget,
         fullSourceSha256Before: fullHashBefore,
         fullSourceSha256After: fullHashAfter,
         cliBinarySha256: binarySha256,
@@ -2603,13 +2709,7 @@ function main() {
           verdicts: runtimeParsed.verdicts.length,
           malformed: runtimeParsed.malformed,
         },
-        requirements: trace.reqStates.map((r) => ({
-          id: r.id,
-          status: r.status,
-          state: r.state,
-          verified: r.invariants.filter((i) => i.state === 'verified' || i.state === 'mapped').length,
-          total: r.invariants.length,
-        })),
+        requirements: summarizeRequirementRows(trace.reqStates),
         nonPassing: trace.nonPassing,
         failed: [],
         notes: notes.map((n) => sanitizeNote(n)),
@@ -2638,6 +2738,7 @@ function main() {
       expectedSha256: expectedFfiSha256,
       provenance: provLoad?.provenance ?? null,
       provenanceError: provLoad?.error ?? null,
+      expectedTarget,
       fullSourceSha256Before: fullHashBefore,
       fullSourceSha256After: fullHashLocked,
       cliBinarySha256: binarySha256,
@@ -2710,9 +2811,9 @@ function main() {
         }
       }
     }
-    const evidenceProofsOk = negTotal > 0 && negPass === negTotal
+    const evidenceProofsOk = negTotal >= MIN_BUILTIN_NEGATIVE_PROOFS && negPass === negTotal
       && secTotal > 0 && secPass === secTotal
-      && mutTotal > 0 && mutKilled === mutTotal;
+      && mutTotal >= MIN_BUILTIN_MUTANTS && mutKilled === mutTotal;
     if (!evidenceProofsOk) {
       notes.push(`evidence proof counts incomplete: negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal}`);
     }
@@ -2842,13 +2943,7 @@ function main() {
         verdicts: runtimeParsed.verdicts.length,
         malformed: runtimeParsed.malformed,
       },
-      requirements: trace.reqStates.map((r) => ({
-        id: r.id,
-        status: r.status,
-        state: r.state,
-        verified: r.invariants.filter((i) => i.state === 'verified').length,
-        total: r.invariants.length,
-      })),
+      requirements: summarizeRequirementRows(trace.reqStates),
       nonPassing: trace.nonPassing,
       failed: trace.failedTests,
       notes: notes.map((n) => sanitizeNote(n)),

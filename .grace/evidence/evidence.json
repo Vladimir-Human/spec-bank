@@ -1,8 +1,8 @@
 {
-  "binary_sha256": "694456325fd36335e0e4386334df7aa4c279c98f0196e3a7bc2c81ba519c5e7d",
-  "built_source_sha256": "a47ac0e232e5eae05af8a2ec4162634d1df2bd6c8bece508031b6229837b587d",
-  "code_hash": "a47ac0e232e5eae0",
-  "disk_source_sha256": "a47ac0e232e5eae05af8a2ec4162634d1df2bd6c8bece508031b6229837b587d",
+  "binary_sha256": "eb12fa9f5fb87aaebb3d3e750b0173dd8f0bbfb63feed0cad26ebfb3f31e9c41",
+  "built_source_sha256": "f0e67e4404d1494e8be3e3119fb9f58ab8d4312f0e38baef4c2d4637538c080f",
+  "code_hash": "f0e67e4404d1494e",
+  "disk_source_sha256": "f0e67e4404d1494e8be3e3119fb9f58ab8d4312f0e38baef4c2d4637538c080f",
   "negative_proofs": [
     {
       "actual": "ERR_FORBIDDEN_DIRECTIVE",
@@ -205,7 +205,7 @@
           "killed_by": "g1"
         }
       ],
-      "seed": "ef916b04ad81ebae",
+      "seed": "8cf1d9396f8f7e8b",
       "v8_parity": true
     },
     "ru-text-hygiene": {
@@ -257,7 +257,7 @@
           "killed_by": "g1"
         }
       ],
-      "seed": "8dc8e4be2ccc67c3",
+      "seed": "2b2952f2eed9faa0",
       "v8_parity": true
     },
     "swm-frame-codec": {
@@ -309,7 +309,7 @@
           "killed_by": "g1"
         }
       ],
-      "seed": "2c005e77ac16e3d8",
+      "seed": "c960ccac6e2476b5",
       "v8_parity": true
     }
   },
@@ -365,7 +365,7 @@
     "validator_features": "0x800000005",
     "wasmparser": "0.263.0"
   },
-  "ts": "2026-12-18T21:03:47Z",
+  "ts": "2026-12-18T21:50:51Z",
   "ui_e2e": {
     "pass": true,
     "screens": [

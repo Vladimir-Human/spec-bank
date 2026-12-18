@@ -229,7 +229,8 @@ fn lookup_handle(h: SbHandle) -> Result<Arc<SlotRuntime>, i32> {
 ///
 /// # Safety
 /// - When `len > 0`, `ptr` must be non-null and point to a valid, initialized, readable allocation
-///   of at least `len` bytes that remains live and immutable for the lifetime `'a`.
+///   of at least `len` bytes that remains live and unmodified by any other thread (and by the
+///   calling thread until input consumption completes) for the lifetime `'a`.
 /// - Null, limit, and address-overflow checks here do not establish caller pointer liveness,
 ///   allocation bounds, or cross-thread synchronization.
 unsafe fn read_input_slice<'a>(
@@ -369,9 +370,11 @@ pub extern "C" fn sb_embed_abi_version() -> u32 {
 ///
 /// # Safety
 /// - Each input `(ptr, len)` with `len > 0` (`root`, `state`, `pilots_dir`) must point to a valid,
-///   initialized, readable memory range of at least `len` bytes that remains unchanged for the
-///   duration of this call.
+///   initialized, readable memory range of at least `len` bytes that remains live and unmodified
+///   by any other thread for the duration of this call.
 /// - Zero-length optional slices (`state_len == 0` or `pilots_dir_len == 0`) may pass a null pointer.
+/// - Runtime null, length-limit, and address-overflow checks cannot prove caller pointer liveness,
+///   allocation bounds, or cross-thread synchronization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_open(
     root: *const u8,
@@ -484,13 +487,18 @@ pub unsafe extern "C" fn sb_open(
 ///
 /// # Safety
 /// - `(pilot, pilot_len)` and `(in_ptr, in_len)` (when `len > 0`) must point to valid, initialized,
-///   readable allocations of at least their stated byte lengths for the duration of this call.
+///   readable allocations of at least their stated byte lengths that remain live and unmodified by
+///   any other thread for the duration of this call. Zero-length input slices may pass null.
+/// - All input bytes (`pilot`, `in_ptr`) are fully read/consumed into Rust memory before writing
+///   any output pointer or buffer, so caller-owned in-place buffer reuse (such as `in_ptr == out_buf`
+///   on the calling thread) is safe once input consumption finishes; concurrent external mutation of
+///   input bytes remains UB.
 /// - `written_out` and `meta_out` must be valid, properly aligned, writable pointers; `(out_buf,
 ///   out_cap)` (when `out_cap > 0`) must point to a valid writable allocation of at least `out_cap`
 ///   bytes (zero-capacity size probes may pass null `out_buf` with `out_cap == 0`).
-/// - All writable output ranges must be disjoint from one another and must not be concurrently
-///   read or written by another thread during this call. Runtime null, alignment, overflow, and
-///   overlap checks cannot verify caller pointer liveness, allocation size, or thread safety.
+/// - All writable output ranges must be mutually disjoint and must not be concurrently read or
+///   written by another thread during this call. Runtime null, alignment, overflow, and overlap
+///   checks cannot prove caller pointer liveness, allocation bounds, or cross-thread synchronization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_eval(
     h: SbHandle,
@@ -586,12 +594,18 @@ pub unsafe extern "C" fn sb_eval(
 ///
 /// # Safety
 /// - `(pilot, pilot_len)` and `(batch_in, batch_in_len)` (when `len > 0`) must point to valid,
-///   initialized, readable allocations of at least their stated lengths for the duration of this call.
+///   initialized, readable allocations of at least their stated lengths that remain live and
+///   unmodified by any other thread for the duration of this call. Zero-length input slices may pass null.
+/// - All input bytes (`pilot`, `batch_in`) are fully read/consumed into Rust memory before writing
+///   `batch_out` or `written_out`, so caller-owned in-place buffer reuse (`batch_in == batch_out` on
+///   the calling thread) is safe once input consumption finishes; concurrent external mutation of
+///   input bytes remains UB.
 /// - `written_out` must be a valid, properly aligned, writable pointer, and `(batch_out,
 ///   batch_out_cap)` (when `batch_out_cap > 0`) must point to a valid writable allocation of at
-///   least `batch_out_cap` bytes.
-/// - Writable outputs must not overlap each other or be concurrently accessed by another thread
-///   during this call; runtime checks cannot establish caller pointer liveness or allocation bounds.
+///   least `batch_out_cap` bytes (zero-capacity size probes may pass null `batch_out` with `batch_out_cap == 0`).
+/// - All writable output ranges must be mutually disjoint and must not be concurrently read or
+///   written by another thread during this call. Runtime null, alignment, overflow, and overlap
+///   checks cannot prove caller pointer liveness, allocation bounds, or cross-thread synchronization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_eval_batch(
     h: SbHandle,
@@ -674,9 +688,12 @@ pub unsafe extern "C" fn sb_eval_batch(
 ///
 /// # Safety
 /// - `(pilot, pilot_len)` (when `pilot_len > 0`) must point to a valid, initialized, readable
-///   allocation of at least `pilot_len` bytes for the duration of this call.
+///   allocation of at least `pilot_len` bytes that remains live and unmodified by any other thread
+///   for the duration of this call (`pilot` is fully parsed before any out-scalar is written).
 /// - `new_gen_out`, `new_seq_out`, `bank_pos_out`, and `verified_out` must be valid, properly
-///   aligned, mutually non-overlapping writable pointers not concurrently accessed by other threads.
+///   aligned, mutually non-overlapping writable pointers not concurrently read or written by other
+///   threads during this call. Runtime checks cannot prove caller pointer liveness, allocation
+///   bounds, or cross-thread synchronization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_reload(
     h: SbHandle,
@@ -756,10 +773,15 @@ pub unsafe extern "C" fn sb_reload(
 ///
 /// # Safety
 /// - `(pilot, pilot_len)` (when `pilot_len > 0`) must point to a valid, initialized, readable
-///   allocation of at least `pilot_len` bytes for the duration of this call.
+///   allocation of at least `pilot_len` bytes that remains live and unmodified by any other thread
+///   for the duration of this call (`pilot` is fully parsed before writing `out_buf` or `written_out`,
+///   preserving caller-owned in-place buffer reuse after input consumption).
 /// - `written_out` must be a valid, properly aligned, writable pointer, and `(out_buf, out_cap)`
 ///   (when `out_cap > 0`) must point to a valid writable allocation of at least `out_cap` bytes
-///   disjoint from `written_out` and not concurrently accessed by other threads.
+///   (zero-capacity size probes may pass null `out_buf` with `out_cap == 0`).
+/// - All writable output ranges must be mutually disjoint and not concurrently read or written by
+///   other threads during this call. Runtime checks cannot prove caller pointer liveness, allocation
+///   bounds, or cross-thread synchronization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_status_json(
     h: SbHandle,
@@ -831,9 +853,11 @@ pub unsafe extern "C" fn sb_status_json(
 ///
 /// # Safety
 /// - `written_out` and `err_code_out` must be valid, properly aligned, writable pointers, and
-///   `(buf, cap)` (when `cap > 0`) must point to a valid writable allocation of at least `cap` bytes.
-/// - All writable output ranges must be mutually disjoint and not concurrently accessed by other
-///   threads for the duration of this call.
+///   `(buf, cap)` (when `cap > 0`) must point to a valid writable allocation of at least `cap` bytes
+///   (zero-capacity size probes may pass null `buf` with `cap == 0`).
+/// - All writable output ranges must be mutually disjoint and must not be concurrently read or
+///   written by other threads for the duration of this call. Runtime checks cannot prove caller
+///   pointer liveness, allocation bounds, or cross-thread synchronization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_last_error(
     buf: *mut u8,

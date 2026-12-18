@@ -2674,3 +2674,133 @@ fn w4b_u08_heal_v2_fence_whitespace_and_base_gen_zero_parity() {
         assert_eq!(err.code, ErrCode::ErrDotReplyMalformed, "{label}: {err:?}");
     }
 }
+
+#[test]
+fn oracle_rejects_missing_required_evil_fixture_or_builtin_mutant() {
+    use specbank::custom::{self, InputKind, OraclePolicy, PilotKey, ScaffoldOpts};
+
+    // 1. Exact built-in inventory consistency
+    assert_eq!(oracle::REQUIRED_EVIL_FIXTURES.len(), 25);
+    let mut uniq_evil = BTreeSet::new();
+    for fname in oracle::REQUIRED_EVIL_FIXTURES {
+        assert!(
+            uniq_evil.insert(fname),
+            "duplicate required evil fixture {fname}"
+        );
+        let stem = Path::new(fname)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .expect("fixture stem");
+        assert!(
+            oracle::evil_expectation(stem).is_some(),
+            "REQUIRED_EVIL_FIXTURES entry {fname} lacks evil_expectation"
+        );
+    }
+    assert_eq!(oracle::REQUIRED_BUILTIN_MUTANTS, ["m1.c", "m2.c", "m3.c"]);
+
+    // Helper to copy a directory recursively
+    fn copy_dir(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst).unwrap();
+        for ent in fs::read_dir(src).unwrap() {
+            let ent = ent.unwrap();
+            let sp = ent.path();
+            let dp = dst.join(ent.file_name());
+            if sp.is_dir() {
+                copy_dir(&sp, &dp);
+            } else if sp.is_file() {
+                fs::copy(&sp, &dp).unwrap();
+            }
+        }
+    }
+
+    let tmp = TempDir::new("oracle-shrinkage");
+    let root = repo_root();
+    let fake_root = tmp.path().join("fake-root");
+    let state = tmp.path().join("state");
+    copy_dir(
+        &root.join("fixtures/evil"),
+        &fake_root.join("fixtures/evil"),
+    );
+    copy_dir(
+        &root.join("pilots/ru-price-normalizer"),
+        &fake_root.join("pilots/ru-price-normalizer"),
+    );
+
+    let ctx = Ctx::open(&fake_root, Some(&state)).expect("Ctx::open fake_root");
+    let p = PilotId::RuPriceNormalizer;
+
+    // 2. Deleting 1 required evil fixture fails negative_proofs closed with ErrTampered
+    let mem_grow = fake_root.join("fixtures/evil/mem_grow.wat");
+    let saved_mem_grow = fs::read(&mem_grow).unwrap();
+    fs::remove_file(&mem_grow).unwrap();
+    let err_evil =
+        oracle::negative_proofs(&ctx).expect_err("missing mem_grow.wat must fail negative_proofs");
+    assert_eq!(err_evil.code, ErrCode::ErrTampered);
+    assert!(
+        err_evil.detail.contains("mem_grow.wat"),
+        "detail must name missing fixture: {}",
+        err_evil.detail
+    );
+    fs::write(&mem_grow, &saved_mem_grow).unwrap();
+
+    // 3. Deleting 1 required built-in mutant (m2.c) fails mutant_matrix closed with ErrTampered
+    let m2_path = fake_root.join("pilots/ru-price-normalizer/mutants/m2.c");
+    let saved_m2 = fs::read(&m2_path).unwrap();
+    fs::remove_file(&m2_path).unwrap();
+    let err_m2 = oracle::mutant_matrix(&ctx, p, 0x1234_5678)
+        .expect_err("missing m2.c must fail built-in mutant_matrix");
+    assert_eq!(err_m2.code, ErrCode::ErrTampered);
+    assert!(
+        err_m2.detail.contains("m2.c"),
+        "detail must name missing mutant: {}",
+        err_m2.detail
+    );
+    fs::write(&m2_path, &saved_m2).unwrap();
+
+    // 4. Deleting the entire built-in mutants/ directory fails closed (no NotFound swallow!)
+    let mut_dir = fake_root.join("pilots/ru-price-normalizer/mutants");
+    fs::remove_dir_all(&mut_dir).unwrap();
+    let err_mut_dir = oracle::mutant_matrix(&ctx, p, 0x1234_5678)
+        .expect_err("missing built-in mutants/ dir must fail mutant_matrix");
+    assert_eq!(err_mut_dir.code, ErrCode::ErrTampered);
+    copy_dir(&root.join("pilots/ru-price-normalizer/mutants"), &mut_dir);
+
+    // 5. Deleting built-in faulty.c fails closed with ErrTampered
+    let faulty_path = fake_root.join("pilots/ru-price-normalizer/faulty.c");
+    let saved_faulty = fs::read(&faulty_path).unwrap();
+    fs::remove_file(&faulty_path).unwrap();
+    let err_faulty = oracle::mutant_matrix(&ctx, p, 0x1234_5678)
+        .expect_err("missing built-in faulty.c must fail mutant_matrix");
+    assert_eq!(err_faulty.code, ErrCode::ErrTampered);
+    assert!(
+        err_faulty.detail.contains("faulty.c"),
+        "detail must name missing faulty.c: {}",
+        err_faulty.detail
+    );
+    fs::write(&faulty_path, &saved_faulty).unwrap();
+
+    // 6. Optional custom pilot mutants remain optional (no mutants/ dir and no faulty.c -> Ok([]))
+    let pilots_dir = tmp.path().join("custom-pilots");
+    fs::create_dir_all(&pilots_dir).unwrap();
+    let slug = "opt-mut-custom";
+    custom::scaffold_pilot(&ScaffoldOpts {
+        slug: slug.to_string(),
+        dir: pilots_dir.clone(),
+        input_kind: InputKind::Bytes,
+        in_repo: false,
+        repo_root: root.clone(),
+    })
+    .expect("scaffold custom pilot");
+    let custom_dir = pilots_dir.join(slug);
+    let _ = fs::remove_dir_all(custom_dir.join("mutants"));
+    let _ = fs::remove_file(custom_dir.join("faulty.c"));
+    let key = PilotKey::parse(slug, Some(&pilots_dir)).expect("PilotKey::parse");
+    let policy = OraclePolicy {
+        allow_external_oracle: true,
+        timeout_ms: 15_000,
+    };
+    let custom_rows =
+        oracle::mutant_matrix_for_key(&ctx, &key, Some(&pilots_dir), 0x1234_5678, policy)
+            .expect("custom pilot without mutants/ or faulty.c must remain optional");
+    assert!(custom_rows.is_empty());
+}

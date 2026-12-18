@@ -103,6 +103,32 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Install LLVM clang-20 and lld-20 (Ubuntu)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release
+          LLVM_FPR="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+          GPG_TMP="$(mktemp -d)"
+          chmod 700 "$GPG_TMP"
+          trap 'GNUPGHOME="$GPG_TMP" gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "$GPG_TMP"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$GPG_TMP/llvm.asc"
+          GNUPGHOME="$GPG_TMP" gpg --batch --import "$GPG_TMP/llvm.asc"
+          got_fprs="$(GNUPGHOME="$GPG_TMP" gpg --batch --list-keys --with-colons | awk -F: '$1 == "pub" { want=1; next } want && $1 == "fpr" { print $10; want=0 }')"
+          test "${got_fprs}" = "${LLVM_FPR}"
+          GNUPGHOME="$GPG_TMP" gpg --batch --export "${LLVM_FPR}" | sudo tee /usr/share/keyrings/llvm-snapshot.gpg > /dev/null
+          sudo chmod 0644 /usr/share/keyrings/llvm-snapshot.gpg
+          GNUPGHOME="$GPG_TMP" gpgconf --kill all >/dev/null 2>&1 || true
+          rm -rf "$GPG_TMP"
+          trap - EXIT
+          echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-20.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20
+          /usr/lib/llvm-20/bin/clang --version
+          /usr/lib/llvm-20/bin/wasm-ld --version
+          echo "SPECBANK_CLANG=/usr/lib/llvm-20/bin/clang" >> "$GITHUB_ENV"
+
       - name: Build release workspace
         run: cargo build --workspace --release --locked
 
@@ -133,7 +159,7 @@ jobs:
           test "${#SHA}" -eq 64
           ls -lh "dist/$ARCHIVE_NAME"
 
-          # Real extracted-archive smoke test before upload
+          # Real extracted-archive behavioral smoke test before upload
           SMOKE_TMP="$(mktemp -d)"
           trap 'rm -rf "$SMOKE_TMP"' EXIT
           tar -xzf "dist/$ARCHIVE_NAME" -C "$SMOKE_TMP"
@@ -145,14 +171,42 @@ jobs:
           for req in bin/specbank lib/libspecbank_ffi.so include/specbank_embed.h include/slot_abi.h LICENSE THIRD_PARTY_NOTICES.md README.md; do
             test -f "$BUNDLE/$req"
           done
-          python -X utf8 -c '
-          import ctypes, sys
-          lib = ctypes.CDLL(sys.argv[1])
-          lib.sb_embed_abi_version.restype = ctypes.c_uint32
-          abi = int(lib.sb_embed_abi_version())
+          STATE_TMP="$SMOKE_TMP/smoke-state"
+          OUTSIDE_CWD="$SMOKE_TMP/outside-cwd"
+          mkdir -p "$OUTSIDE_CWD"
+          (cd "$OUTSIDE_CWD" && "$BUNDLE/bin/specbank" --state "$STATE_TMP" init ru-price-normalizer --from good --json > /dev/null)
+          (
+            cd "$OUTSIDE_CWD"
+            env -u SPECBANK_CLANG -u SPECBANK_FFI_DLL PYTHONPATH="$BUNDLE/sdk/python" python -X utf8 - "$BUNDLE" "$STATE_TMP" <<'PY'
+          import sys
+          from pathlib import Path
+          from specbank import FfiLibrary, SpecBank, default_dll_path
+
+          bundle = Path(sys.argv[1]).resolve()
+          state_dir = Path(sys.argv[2]).resolve()
+          expected_dll = (bundle / "lib" / "libspecbank_ffi.so").resolve()
+          assert default_dll_path().resolve() == expected_dll, (default_dll_path(), expected_dll)
+          abi = int(FfiLibrary(expected_dll).lib.sb_embed_abi_version())
           assert abi == 1, f"unexpected ABI version: {abi}"
-          print(f"LINUX_ARCHIVE_FFI_SMOKE_PASS abi={abi}")
-          ' "$BUNDLE/lib/libspecbank_ffi.so"
+          with SpecBank(root=bundle, state=state_dir, dll_path=expected_dll, transport="ffi") as sb:
+              st = sb.status("ru-price-normalizer")
+              assert st["gen"] == 1 and st["verified"] is True, st
+              r1 = sb.eval("ru-price-normalizer", "299.90 ₽")
+              assert r1.ok and r1.meta.gen == 1 and r1.meta.verified and r1.decode()["price_kop"] == 29990, r1
+              r2 = sb.eval("ru-price-normalizer", "Молоко 1\u202f299,90 ₽ / 450 г (было 1 599 ₽)")
+              d2 = r2.decode()
+              assert r2.ok and d2["price_kop"] == 129990 and d2["unit_price_kop"] == 288867, (r2, d2)
+              batch = sb.eval_batch(
+                  "ru-price-normalizer",
+                  ["299.90 ₽", "Молоко 1\u202f299,90 ₽ / 450 г (было 1 599 ₽)"],
+                  warm=True,
+              )
+              assert batch.snapshot.count == 2 and batch.snapshot.used_warm is True, batch
+              assert batch.items[0].decode()["price_kop"] == 29990
+              assert batch.items[1].decode()["price_kop"] == 129990
+          print(f"LINUX_ARCHIVE_FFI_SMOKE_PASS abi={abi} price_kop={d2['price_kop']} unit_price_kop={d2['unit_price_kop']} batch=2")
+          PY
+          )
 
           echo "archive_name=$ARCHIVE_NAME" >> "$GITHUB_OUTPUT"
           echo "archive_sha256=$SHA" >> "$GITHUB_OUTPUT"
@@ -194,6 +248,54 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Verify or install pinned LLVM clang >= 20 and lld (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clang = 'C:\Program Files\LLVM\bin\clang.exe'
+          $wasmLd = 'C:\Program Files\LLVM\bin\wasm-ld.exe'
+          $ok = $false
+          if ((Test-Path -LiteralPath $clang) -and (Test-Path -LiteralPath $wasmLd)) {
+            $verLines = @(& $clang --version)
+            $rc = $LASTEXITCODE
+            if ($rc -eq 0 -and $verLines.Count -gt 0) {
+              $verLine = [string]$verLines[0]
+              Write-Host "Found preinstalled: $verLine"
+              if ($verLine -match 'clang version (\d+)\.' -and ([int]$Matches[1] -ge 20)) {
+                $ok = $true
+              }
+            }
+          }
+          if (-not $ok) {
+            $llvmUrl = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe'
+            $llvmSha256 = '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c'
+            $inst = Join-Path $env:RUNNER_TEMP 'LLVM-22.1.8-win64.exe'
+            Write-Host "Installing SHA-256 pinned upstream LLVM 22.1.8 ($llvmSha256)..."
+            & curl.exe --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --output $inst $llvmUrl
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM 22.1.8 installer (exit $LASTEXITCODE)" }
+            $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $inst).Hash.ToLowerInvariant()
+            if ($actualSha -ne $llvmSha256) {
+              Remove-Item -LiteralPath $inst -Force -ErrorAction SilentlyContinue
+              throw "LLVM installer SHA-256 mismatch: expected=$llvmSha256 actual=$actualSha"
+            }
+            $proc = Start-Process -FilePath $inst -ArgumentList '/S' -Wait -PassThru
+            Remove-Item -LiteralPath $inst -Force -ErrorAction SilentlyContinue
+            if ($proc.ExitCode -ne 0) { throw "LLVM 22.1.8 silent installer failed with exit code $($proc.ExitCode)" }
+          }
+          if (-not ((Test-Path -LiteralPath $clang) -and (Test-Path -LiteralPath $wasmLd))) {
+            throw "LLVM clang >= 20 + wasm-ld not found at C:\Program Files\LLVM\bin"
+          }
+          $finalVer = (& $clang --version)
+          if ($LASTEXITCODE -ne 0) { throw "clang --version failed with exit code $LASTEXITCODE" }
+          $finalVer
+          $firstLine = ($finalVer | Select-Object -First 1)
+          if (-not ($firstLine -match 'clang version (\d+)\.' -and ([int]$Matches[1] -ge 20))) {
+            throw "Installed clang version is below 20: $firstLine"
+          }
+          & $wasmLd --version
+          if ($LASTEXITCODE -ne 0) { throw "wasm-ld --version failed with exit code $LASTEXITCODE" }
+          "SPECBANK_CLANG=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Build release workspace
         run: cargo build --workspace --release --locked
 
@@ -224,16 +326,16 @@ jobs:
           test "${#SHA}" -eq 64
           ls -lh "dist/$ARCHIVE_NAME"
 
-          # Real extracted-archive smoke test before upload
+          # Real extracted-archive behavioral smoke test before upload
           python -X utf8 - "dist/$ARCHIVE_NAME" "${TAG_NAME}" "${TARGET}" <<'PY'
-          import ctypes, subprocess, sys, tempfile, zipfile
+          import os, subprocess, sys, tempfile, zipfile
           from pathlib import Path
 
           archive, tag, target = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
           with tempfile.TemporaryDirectory(prefix="sb-win-smoke ") as td:
               with zipfile.ZipFile(archive, "r") as zf:
                   zf.extractall(td)
-              bundle = Path(td) / f"specbank-{tag}-{target}"
+              bundle = (Path(td) / f"specbank-{tag}-{target}").resolve()
               for req in (
                   "bin/specbank.exe",
                   "lib/specbank_ffi.dll",
@@ -248,27 +350,52 @@ jobs:
               ver = subprocess.check_output([str(bundle / "bin/specbank.exe"), "--version"], text=True).strip()
               assert ver == f"specbank {tag[1:]}", f"version mismatch: {ver!r}"
               subprocess.check_call([str(bundle / "bin/specbank.exe"), "--help"], stdout=subprocess.DEVNULL)
-              # Load DLL in a child process so Windows releases the DLL file lock before TemporaryDirectory cleanup.
-              abi_out = subprocess.check_output(
-                  [
-                      sys.executable,
-                      "-X",
-                      "utf8",
-                      "-c",
-                      (
-                          "import ctypes, sys; "
-                          "lib = ctypes.CDLL(sys.argv[1]); "
-                          "lib.sb_embed_abi_version.restype = ctypes.c_uint32; "
-                          "abi = int(lib.sb_embed_abi_version()); "
-                          "assert abi == 1, f'unexpected ABI version: {abi}'; "
-                          "print(abi)"
-                      ),
-                      str(bundle / "lib/specbank_ffi.dll"),
-                  ],
+
+              state_dir = (Path(td) / "smoke state").resolve()
+              outside_cwd = (Path(td) / "outside cwd").resolve()
+              outside_cwd.mkdir()
+              subprocess.check_call(
+                  [str(bundle / "bin/specbank.exe"), "--state", str(state_dir), "init", "ru-price-normalizer", "--from", "good", "--json"],
+                  cwd=str(outside_cwd),
+                  stdout=subprocess.DEVNULL,
+              )
+
+              # Load DLL & run behavioral eval in a child process so Windows releases the DLL file lock before TemporaryDirectory cleanup.
+              smoke_env = os.environ.copy()
+              smoke_env.pop("SPECBANK_CLANG", None)
+              smoke_env.pop("SPECBANK_FFI_DLL", None)
+              smoke_env["PYTHONPATH"] = str(bundle / "sdk" / "python")
+              child_code = (
+                  "import sys; from pathlib import Path; "
+                  "from specbank import FfiLibrary, SpecBank, default_dll_path; "
+                  "bundle = Path(sys.argv[1]).resolve(); state_dir = Path(sys.argv[2]).resolve(); "
+                  "expected_dll = (bundle / 'lib' / 'specbank_ffi.dll').resolve(); "
+                  "assert default_dll_path().resolve() == expected_dll, (default_dll_path(), expected_dll); "
+                  "abi = int(FfiLibrary(expected_dll).lib.sb_embed_abi_version()); "
+                  "assert abi == 1, f'unexpected ABI version: {abi}'; "
+                  "sb = SpecBank(root=bundle, state=state_dir, dll_path=expected_dll, transport='ffi'); "
+                  "st = sb.status('ru-price-normalizer'); "
+                  "assert st['gen'] == 1 and st['verified'] is True, st; "
+                  "r1 = sb.eval('ru-price-normalizer', '299.90 ₽'); "
+                  "assert r1.ok and r1.meta.gen == 1 and r1.meta.verified and r1.decode()['price_kop'] == 29990, r1; "
+                  "r2 = sb.eval('ru-price-normalizer', 'Молоко 1\\u202f299,90 ₽ / 450 г (было 1 599 ₽)'); "
+                  "d2 = r2.decode(); "
+                  "assert r2.ok and d2['price_kop'] == 129990 and d2['unit_price_kop'] == 288867, (r2, d2); "
+                  "batch = sb.eval_batch('ru-price-normalizer', ['299.90 ₽', 'Молоко 1\\u202f299,90 ₽ / 450 г (было 1 599 ₽)'], warm=True); "
+                  "assert batch.snapshot.count == 2 and batch.snapshot.used_warm is True, batch; "
+                  "assert batch.items[0].decode()['price_kop'] == 29990 and batch.items[1].decode()['price_kop'] == 129990; "
+                  "sb.close(); "
+                  "print(f'WINDOWS_ARCHIVE_FFI_SMOKE_PASS abi={abi} price_kop={d2[\"price_kop\"]} unit_price_kop={d2[\"unit_price_kop\"]} batch=2')"
+              )
+              smoke_out = subprocess.check_output(
+                  [sys.executable, "-X", "utf8", "-c", child_code, str(bundle), str(state_dir)],
+                  cwd=str(outside_cwd),
+                  env=smoke_env,
                   text=True,
+                  encoding="utf-8",
               ).strip()
-              assert abi_out == "1", f"unexpected ABI output: {abi_out!r}"
-              print(f"WINDOWS_ARCHIVE_FFI_SMOKE_PASS abi={abi_out}")
+              assert smoke_out == "WINDOWS_ARCHIVE_FFI_SMOKE_PASS abi=1 price_kop=129990 unit_price_kop=288867 batch=2", smoke_out
+              print(smoke_out)
           PY
 
           echo "archive_name=$ARCHIVE_NAME" >> "$GITHUB_OUTPUT"

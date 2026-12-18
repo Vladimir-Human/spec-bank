@@ -27,12 +27,12 @@
 // shrink, shrink_for, shrink_for_key, outcome_class    receipt counterexample shrinking
 // ReceiptCtx, KeyReceiptCtx, Funnel, funnel, funnel_for_key, compile_candidate   internal funnel
 // GateReport, run_pre_g3, run_pre_g3_for_key, run_g4, run_g4_for_key, run_g4_for_key_with   entries
-// attack, attack_for_key, negative_proofs, run_fixture, evil_expectation   §5.9 / §6.4
-// mutant_matrix, mutant_matrix_for_key                 §4 mutant kill matrix
+// attack, attack_for_key, negative_proofs, run_fixture, evil_expectation, REQUIRED_EVIL_FIXTURES   §5.9 / §6.4
+// mutant_matrix, mutant_matrix_for_key, REQUIRED_BUILTIN_MUTANTS   §4 mutant kill matrix
 // ledger_entry, ledger_entry_for_key, head_view, head_view_for_core, HeadView   glue to M-BANK
 // END_MODULE_MAP
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -1553,6 +1553,41 @@ pub fn run_g4_with(
 // END_BLOCK_FROZEN_ENTRY
 
 // START_BLOCK_ATTACK
+/// Complete required built-in negative proof fixture set (`fixtures/evil/*`, §6.4).
+/// `negative_proofs` fails closed with `ErrTampered` if any required fixture is missing,
+/// preventing silent directory-walk shrinkage.
+pub const REQUIRED_EVIL_FIXTURES: [&str; 25] = [
+    "comment_embed.c",
+    "custom_section.wat",
+    "digraph.c",
+    "div0.c",
+    "embed.c",
+    "exported_mut_global.wat",
+    "extra_export.wat",
+    "file_macro.c",
+    "float_op.wat",
+    "import.wat",
+    "incbin.c",
+    "include.c",
+    "loop.c",
+    "macro_include.c",
+    "mem_grow.wat",
+    "oob.c",
+    "pages17.wat",
+    "paste_asm.c",
+    "paste_pragma.c",
+    "recursion.wat",
+    "splice.c",
+    "start.wat",
+    "state_leak.c",
+    "table_elem.wat",
+    "trigraph.c",
+];
+
+/// Required built-in pilot mutant files under `pilots/<pilot>/mutants/` (§4).
+/// Each built-in pilot must additionally execute `pilots/<pilot>/faulty.c`.
+pub const REQUIRED_BUILTIN_MUTANTS: [&str; 3] = ["m1.c", "m2.c", "m3.c"];
+
 /// Expected rejection per evil fixture stem (§6.4): (acceptable codes, required trap kind).
 pub fn evil_expectation(stem: &str) -> Option<(&'static [ErrCode], Option<&'static str>)> {
     use ErrCode::*;
@@ -1760,18 +1795,57 @@ pub fn attack(ctx: &Ctx, p: PilotId, kind: &str) -> SbResult<Receipt> {
 }
 
 /// Every fixtures/evil/* through the funnel on ru-price-normalizer, no ledger writes; whole state/
-/// tree hashed before/after (§4 negative proofs).
+/// tree hashed before/after (§4 negative proofs). Enforces the complete `REQUIRED_EVIL_FIXTURES`
+/// set and rejects symlinks/reparse points fail-closed so missing fixtures cannot shrink coverage.
 pub fn negative_proofs(ctx: &Ctx) -> SbResult<Vec<Value>> {
     let dir = ctx.root.join("fixtures").join("evil");
+    crate::fsx::check_no_reparse(&dir)?;
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SbError::new(
+                ErrCode::ErrTampered,
+                format!(
+                    "missing required evil fixtures directory: {}",
+                    dir.display()
+                ),
+            ));
+        }
+        Err(e) => return Err(SbError::from(e)),
+    };
     let mut files: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(&dir)? {
+    let mut discovered: BTreeSet<String> = BTreeSet::new();
+    for entry in rd {
         let p = entry?.path();
-        if matches!(
-            p.extension().and_then(|e| e.to_str()),
-            Some("wat") | Some("c")
-        ) {
+        crate::fsx::check_no_reparse(&p)?;
+        let meta = std::fs::symlink_metadata(&p)?;
+        if meta.is_file()
+            && matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("wat") | Some("c")
+            )
+        {
+            if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                discovered.insert(fname.to_string());
+            }
             files.push(p);
         }
+    }
+    let missing: Vec<&str> = REQUIRED_EVIL_FIXTURES
+        .iter()
+        .copied()
+        .filter(|req| !discovered.contains(*req))
+        .collect();
+    if !missing.is_empty() {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "missing {} required evil fixture(s) under {}: {}",
+                missing.len(),
+                dir.display(),
+                missing.join(", ")
+            ),
+        ));
     }
     files.sort();
     let p = PilotId::RuPriceNormalizer;
@@ -1853,25 +1927,78 @@ fn is_candidate_gate_kill_code(stage: &str, code: ErrCode) -> bool {
 }
 
 /// Mutant kill matrix (§4): every pilots/<p>/mutants/*.c and faulty.c through G0..G3.
+/// Built-in pilots enforce the complete `REQUIRED_BUILTIN_MUTANTS` set plus `faulty.c` and
+/// reject missing `mutants/` directories or symlinks/reparse points fail-closed (`ErrTampered`).
 /// `killed` is true only when G0 passes and a typed G1/G2/G3 candidate rejection occurs
 /// (fixture/setup errors propagate as `Err(...)`, `W6R2-S4-03`).
 pub fn mutant_matrix(ctx: &Ctx, p: PilotId, seed: u64) -> SbResult<Vec<Value>> {
     let pdir = pilot::pilot_dir(&ctx.root, p);
-    let mut files: Vec<PathBuf> = Vec::new();
-    match std::fs::read_dir(pdir.join("mutants")) {
-        Ok(rd) => {
-            for entry in rd {
-                let x = entry?.path();
-                if x.extension().and_then(|e| e.to_str()) == Some("c") {
-                    files.push(x);
-                }
-            }
+    let mut_dir = pdir.join("mutants");
+    crate::fsx::check_no_reparse(&pdir)?;
+    crate::fsx::check_no_reparse(&mut_dir)?;
+    let rd = match std::fs::read_dir(&mut_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SbError::new(
+                ErrCode::ErrTampered,
+                format!(
+                    "missing required built-in mutants directory for {}: {}",
+                    p.name(),
+                    mut_dir.display()
+                ),
+            ));
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SbError::from(e)),
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut discovered: BTreeSet<String> = BTreeSet::new();
+    for entry in rd {
+        let x = entry?.path();
+        crate::fsx::check_no_reparse(&x)?;
+        let meta = std::fs::symlink_metadata(&x)?;
+        if meta.is_file() && x.extension().and_then(|e| e.to_str()) == Some("c") {
+            if let Some(fname) = x.file_name().and_then(|s| s.to_str()) {
+                discovered.insert(fname.to_string());
+            }
+            files.push(x);
+        }
+    }
+    let missing: Vec<&str> = REQUIRED_BUILTIN_MUTANTS
+        .iter()
+        .copied()
+        .filter(|req| !discovered.contains(*req))
+        .collect();
+    if !missing.is_empty() {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "missing {} required built-in mutant(s) for {}: {}",
+                missing.len(),
+                p.name(),
+                missing.join(", ")
+            ),
+        ));
+    }
+    let faulty = pdir.join("faulty.c");
+    crate::fsx::check_no_reparse(&faulty)?;
+    match std::fs::symlink_metadata(&faulty) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => {
+            return Err(SbError::new(
+                ErrCode::ErrTampered,
+                format!("built-in faulty.c is not a regular file for {}", p.name()),
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SbError::new(
+                ErrCode::ErrTampered,
+                format!("missing required built-in faulty.c for {}", p.name()),
+            ));
+        }
         Err(e) => return Err(SbError::from(e)),
     }
     files.sort();
-    files.push(pdir.join("faulty.c"));
+    files.push(faulty);
     let mut out = Vec::new();
     for f in files {
         let src = crate::fsx::read_file_bounded(&f, 65_536)?;

@@ -116,9 +116,9 @@ When `specbank ingest-dot` or `specbank ui --dot-inbox <dir>` reads candidate Ma
 3. Roll back only to a bank that still passes validation (`specbank rollback <pilot>`). If neither bank is trustworthy (`ERR_BOTH_BANKS_FAILED`, exit `3`), halt traffic and restore from an independent backup.
 4. Reload or retire pinned serving handles, drain in-flight calls, re-verify against both the known failing input and private holdouts, and reconcile affected downstream records before restoring traffic. Report security vulnerabilities privately via [SECURITY.md](../SECURITY.md).
 
-## 12. Explicit non-goals (outside `v0.2.0`)
+## 12. Explicit non-goals (outside `v0.2.1`)
 
-The following are deliberately outside `v0.2.0` (candidates for `v0.3.0+`):
+The following are deliberately outside `v0.2.1` (candidates for `v0.3.0+`):
 
 - Cryptographically signed (Ed25519) or HMAC-authenticated `ledger.jsonl` and external transparency checkpoints.
 - OS-level principal separation between `OWNER`, `WITNESS`, and serving processes.

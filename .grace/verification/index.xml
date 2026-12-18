@@ -64,6 +64,7 @@
     <test file="tests/gates.rs" title="council_as05_duplicate_and_empty_vector_ids_rejected_on_ingest" requirements="R-GOLDEN.exact" />
     <test file="tests/gates.rs" title="w4b_u13_incident_recovery_verifies_manifest_and_pack_digests" requirements="R-SEC-ROLES.owner-only-promotes, R-INBOX.readonly-status" />
     <test file="tests/gates.rs" title="w4b_u08_heal_v2_fence_whitespace_and_base_gen_zero_parity" requirements="R-SEC-ROLES.doctor-one-file" />
+    <test file="tests/gates.rs" title="oracle_rejects_missing_required_evil_fixture_or_builtin_mutant" requirements="R-DIFF.mutants-killed, R-TRAPS.state-unchanged, R-FAILCLOSED.exit3" />
   </entry>
 
   <entry id="V-M-PILOT" module="M-PILOT,M-REFERENCE,M-LAWS,M-PILOTS-DATA" file="src/pilot.rs,src/reference/mod.rs,src/laws.rs">
@@ -116,6 +117,8 @@
     <test file="tests/cli.rs" title="cli_as06_verify_installed_archive_bundle_source_tree_present_false" requirements="R-EVIDENCE.code-hash-bound, R-FAILCLOSED.exit3" />
     <test file="tests/cli.rs" title="cli_as03_heal_returns_lock_pinned_head_matching_receipt" requirements="R-SEC-ROLES.owner-only-promotes" />
     <test file="tests/cli.rs" title="cli_ffi_binary_provenance_guards" requirements="R-EVIDENCE.code-hash-bound" />
+    <test file="tests/cli.rs" title="cli_verify_ci_separates_mapped_and_verified_requirements" requirements="R-EVIDENCE.code-hash-bound" />
+    <test file="tests/cli.rs" title="cli_verify_rejects_shrunk_evil_fixtures_and_builtin_mutants" requirements="R-DIFF.mutants-killed, R-EVIDENCE.code-hash-bound, R-FAILCLOSED.exit3" />
   </entry>
 
   <entry id="V-M-SDK" module="M-RUNTIME,M-FFI,M-SERVE,M-SDK-PY,M-SDK-NODE" file="src/runtime.rs,crates/specbank-ffi/src/lib.rs,src/serve.rs,sdk/python/specbank/__init__.py,sdk/node/specbank.mjs">

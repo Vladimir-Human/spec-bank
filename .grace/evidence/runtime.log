@@ -31,3 +31,6 @@
 2026-12-18T21:04:38.441Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=a47ac0e232e5eae0
 2026-12-18T21:04:38.441Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=a47ac0e232e5eae0
 2026-12-18T21:04:38.454Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok ffi_prov=verified sdk_py=ok sdk_node=ok integ=ok code=a47ac0e232e5eae0
+2026-12-18T21:51:44.133Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=f0e67e4404d1494e
+2026-12-18T21:51:44.133Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=f0e67e4404d1494e
+2026-12-18T21:51:44.141Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok ffi_prov=verified sdk_py=ok sdk_node=ok integ=ok code=f0e67e4404d1494e
