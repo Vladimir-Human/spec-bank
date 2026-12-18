@@ -5,8 +5,9 @@
 //   trace check, static R-SEC-UI zero-innerHTML check, cargo release build (bin + specbank-ffi cdylib)
 //   + test run, Python ctypes SDK suite, Node IPC SDK suite, custom pilot & integrations suite,
 //   `specbank verify --json`, Node v24 V8 second-engine WASM parity over golden + promoted + witness
-//   vectors, 3-impl Rust/Python/Node golden agreement, optional --ui Playwright E2E, and atomic
-//   publication of evidence.json, latest.json, history.jsonl, runtime.log.
+//   vectors, 3-impl Rust/Python/Node golden agreement, optional --ui Playwright E2E, read-only --ci
+//   mode (reusing prebuilt release binaries + temp-dir evidence roundtrip with zero .grace/evidence
+//   mutations), and atomic publication of evidence.json, latest.json, history.jsonl, runtime.log.
 // DEPENDS: Node v24 built-ins (child_process, crypto, fs, os, path, url, WebAssembly);
 //   cargo, python, node, target/release/specbank(.exe), target/release/specbank_ffi(.dll/.so/.dylib).
 // LINKS: M-VERIFY; M-CLI; M-PILOTS-DATA; M-WEB; M-FFI; M-SDK-PY; M-SDK-NODE; M-CUSTOM-PILOT; M-INTEG;
@@ -26,8 +27,8 @@
 // runThreeImplGolden, evaluateThreeImplPilot: Runs ref.py --golden and ref.mjs --golden and requires Rust G1 agreement for all 3 pilots.
 // checkWebNoInnerHtml: Static grep asserting zero innerHTML/outerHTML/insertAdjacentHTML/document.write/eval/new Function in web/.
 // sanitizeVerdictDetail, formatRuntimeVerdict, parseRuntimeLog, appendRuntimeVerdicts: Single-line verified runtime verdict serializer, parser, and torn-tail-safe appender.
-// traceGrace, appendHistory: Fail-closed GRACE invariant/requirement rollup and true append-only history writer.
-// main, isMain: End-to-end orchestrator writing evidence.json, latest.json, history.jsonl, runtime.log and exiting 0 iff ok.
+// traceGrace, traceGraceStatic, appendHistory: Fail-closed GRACE invariant/requirement rollup (live & read-only CI static symbol verification) and true append-only history writer.
+// main, isMain: End-to-end orchestrator writing evidence.json, latest.json, history.jsonl, runtime.log (or isolated temp dir under --ci) and exiting 0 iff ok.
 // END_MODULE_MAP
 
 import { spawnSync } from 'node:child_process';
@@ -1688,15 +1689,143 @@ export function traceGrace(reqParsed, graphParsed, verifParsed, testResults, run
     skippedTests,
   };
 }
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function traceGraceStatic(reqParsed, graphParsed, verifParsed, runtimeParsed, { requireUiLog = false } = {}) {
+  const base = traceGrace(reqParsed, graphParsed, verifParsed, [], runtimeParsed);
+  const fileCache = new Map();
+  const missingTestSymbols = [];
+  const testsById = new Map();
+  const gapsById = new Map();
+
+  for (const t of verifParsed.tests) {
+    const absPath = join(ROOT, t.file);
+    let text = fileCache.get(t.file);
+    if (text === undefined) {
+      text = existsSync(absPath) ? readFileSync(absPath, 'utf8') : null;
+      fileCache.set(t.file, text);
+    }
+    let symbolFound = false;
+    if (text !== null) {
+      if (t.file.endsWith('.rs')) {
+        const leaf = t.title.split('::').pop();
+        symbolFound = new RegExp(`\\bfn\\s+${escapeRegExp(leaf)}\\s*\\(`).test(text);
+      } else if (t.file.endsWith('.py')) {
+        symbolFound = new RegExp(`\\bdef\\s+(?:test_)?${escapeRegExp(t.title)}\\s*\\(`).test(text);
+      } else if (t.file.endsWith('.mjs') || t.file.endsWith('.js')) {
+        symbolFound = new RegExp(`\\bfunction\\s+${escapeRegExp(t.title)}\\s*\\(`).test(text);
+      }
+    }
+    if (!symbolFound) {
+      missingTestSymbols.push(`${t.file}::${t.title}`);
+    }
+    if (t.indirect) continue;
+    for (const id of t.requirements) {
+      if (!testsById.has(id)) testsById.set(id, []);
+      testsById.get(id).push({ file: t.file, title: t.title, symbolFound });
+    }
+  }
+
+  for (const g of verifParsed.gaps) {
+    for (const id of g.requirements) {
+      if (!gapsById.has(id)) gapsById.set(id, []);
+      gapsById.get(id).push(g);
+    }
+  }
+
+  const reqStates = [];
+  const invCounts = { total: 0, mapped: 0, verified: 0, manual: 0, gapOnly: 0, untraced: 0, stale: 0, failing: 0 };
+  const nonPassing = [];
+  const blockingNonPassing = [];
+
+  for (const r of reqParsed.entries) {
+    const active = !INACTIVE.has(r.status);
+    const invRows = [];
+    for (const inv of r.invariants) {
+      const tList = testsById.get(inv.id) || [];
+      const gList = gapsById.get(inv.id) || [];
+      const log = runtimeParsed.byInvariant[inv.id] || { ok: 0, fail: 0, last: null };
+      const channel = inv.proof[0] || 'test';
+      let state;
+      if (log.last === 'fail' || tList.some((t) => !t.symbolFound)) {
+        state = 'failing';
+      } else if (channel === 'screen') {
+        state = 'manual';
+      } else if (channel === 'test' && tList.length > 0) {
+        state = 'mapped';
+      } else if (channel === 'log' && log.last === 'ok') {
+        state = 'verified';
+      } else {
+        state = gList.length > 0 ? 'gap-only' : 'untraced';
+      }
+      if (active) {
+        invCounts.total += 1;
+        if (state === 'mapped') invCounts.mapped += 1;
+        else if (state === 'verified') invCounts.verified += 1;
+        else if (state === 'manual') invCounts.manual += 1;
+        else if (state === 'gap-only') invCounts.gapOnly += 1;
+        else if (state === 'untraced') invCounts.untraced += 1;
+        else if (state === 'stale') invCounts.stale += 1;
+        else if (state === 'failing') invCounts.failing += 1;
+        if (state !== 'mapped' && state !== 'verified') {
+          const entry = {
+            id: inv.id,
+            state,
+            proof: channel,
+            gaps: gList.map((g) => g.id),
+          };
+          nonPassing.push(entry);
+          const allowedUiGap = !requireUiLog
+            && inv.id === 'R-UI.e2e-cycle'
+            && state === 'gap-only'
+            && gList.some((g) => g.id === 'G-UI-E2E');
+          if (!allowedUiGap) {
+            blockingNonPassing.push(entry);
+          }
+        }
+      }
+      invRows.push({ id: inv.id, state, owners: inv.owners, proof: channel, logOk: log.ok, logFail: log.fail });
+    }
+    const ciStateOrder = ['failing', 'stale', 'untraced', 'gap-only', 'manual', 'mapped', 'verified'];
+    const rState = active ? (ciStateOrder.find((s) => invRows.some((x) => x.state === s)) || 'verified') : r.status;
+    reqStates.push({
+      id: r.id,
+      status: r.status,
+      state: rState,
+      invariants: invRows,
+    });
+  }
+
+  return {
+    ...base,
+    reqStates,
+    invCounts,
+    nonPassing,
+    blockingNonPassing,
+    missingTestSymbols,
+    mappedTestsCount: verifParsed.tests.length,
+  };
+}
 // END_BLOCK_TRACE
 
 // START_BLOCK_MAIN
 function printTable(record) {
-  console.log(`SpecBank GRACE EBT Verification | code=${record.codeHash} | ok=${record.ok}${record.partial ? ' (PARTIAL)' : ''}`);
-  console.log(`  build=${record.gates.cargoBuild} ffi=${record.gates.cargoBuildFfi} test=${record.gates.cargoTest} (${record.tests.passed}/${record.tests.total} passed, ${record.tests.failed} failed, ${record.tests.ignored} ignored)`);
-  console.log(`  sdk-py=${record.gates.sdkPython} sdk-node=${record.gates.sdkNode} integrations=${record.gates.integrations}`);
-  console.log(`  specbank-verify=${record.gates.specbankVerify} v8-parity=${record.gates.v8Parity} 3impl-golden=${record.gates.threeImplGolden} web-no-innerhtml=${record.gates.webNoInnerHtml} ui-e2e=${record.gates.uiE2e}`);
-  console.log(`  invariants: ${record.invariants.verified}/${record.invariants.total} verified, ${record.invariants.gapOnly} gap-only, ${record.invariants.untraced} untraced, ${record.invariants.stale} stale, ${record.invariants.failing} failing`);
+  const modeTag = record.mode === 'ci' ? ' | mode=ci (read-only)' : '';
+  console.log(`SpecBank GRACE EBT Verification | code=${record.codeHash}${modeTag} | ok=${record.ok}${record.partial ? ' (PARTIAL)' : ''}`);
+  if (record.mode === 'ci') {
+    console.log(`  build=${record.gates.cargoBuild} ffi=${record.gates.cargoBuildFfi} grace-xml-trace=${record.gates.graceXmlTrace} (mappedTests=${record.mappedTestsCount ?? 0})`);
+    console.log(`  specbank-verify=${record.gates.specbankVerify} v8-parity=${record.gates.v8Parity} 3impl-golden=${record.gates.threeImplGolden} web-no-innerhtml=${record.gates.webNoInnerHtml} ui-e2e=${record.gates.uiE2e}`);
+    const tracedTotal = (record.invariants.mapped ?? 0) + (record.invariants.verified ?? 0) + (record.invariants.gapOnly ?? 0);
+    console.log(`  invariants: ${tracedTotal}/${record.invariants.total} traced (${record.invariants.mapped ?? 0} test-mapped, ${record.invariants.verified} live-verified, ${record.invariants.gapOnly} gap-only, ${record.invariants.untraced} untraced, ${record.invariants.failing} failing)`);
+  } else {
+    console.log(`  build=${record.gates.cargoBuild} ffi=${record.gates.cargoBuildFfi} test=${record.gates.cargoTest} (${record.tests.passed}/${record.tests.total} passed, ${record.tests.failed} failed, ${record.tests.ignored} ignored)`);
+    console.log(`  sdk-py=${record.gates.sdkPython} sdk-node=${record.gates.sdkNode} integrations=${record.gates.integrations}`);
+    console.log(`  specbank-verify=${record.gates.specbankVerify} v8-parity=${record.gates.v8Parity} 3impl-golden=${record.gates.threeImplGolden} web-no-innerhtml=${record.gates.webNoInnerHtml} ui-e2e=${record.gates.uiE2e}`);
+    console.log(`  invariants: ${record.invariants.verified}/${record.invariants.total} verified, ${record.invariants.gapOnly} gap-only, ${record.invariants.untraced} untraced, ${record.invariants.stale} stale, ${record.invariants.failing} failing`);
+  }
   console.log('');
   console.log('ID                    STATUS     STATE      INVARIANTS');
   console.log('--------------------  ---------  ---------  ----------');
@@ -1731,17 +1860,23 @@ function main() {
   let wantJson = false;
   let wantUi = false;
   let wantQuick = false;
+  let wantCi = false;
   for (const a of args) {
     if (a === '--json') wantJson = true;
     else if (a === '--ui') wantUi = true;
     else if (a === '--quick') wantQuick = true;
+    else if (a === '--ci') wantCi = true;
     else if (a === '-h' || a === '--help') {
-      console.log('Usage: node verify.mjs [--ui] [--json] [--quick]');
+      console.log('Usage: node verify.mjs [--ui] [--json] [--quick] [--ci]');
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${a}`);
       process.exit(2);
     }
+  }
+  if (wantCi && wantQuick) {
+    console.error('Cannot combine --ci with --quick; CI requires full gate verification');
+    process.exit(2);
   }
 
   const startedAt = new Date().toISOString();
@@ -1765,49 +1900,69 @@ function main() {
     ? parseVerificationXml(readFileSync(VERIF_XML, 'utf8'))
     : { tests: [], gaps: [], unsupportedEvidence: [], parseErrors: [], xmlErrors: ['missing .grace/verification/index.xml'] };
 
-  // 3. cargo build --workspace --release --locked (binary + specbank-ffi cdylib) pinned strictly to ROOT/target
-  const buildRes = runCommand('cargo', ['build', '--workspace', '--release', '--locked', '--target-dir', TARGET_DIR], { env: PINNED_CARGO_ENV });
-  const cargoBuildOk = buildRes.status === 0;
-  if (!cargoBuildOk) {
-    notes.push(`cargo build --workspace --release --locked exited ${buildRes.status}: ${(buildRes.stderr || buildRes.stdout).trim().slice(-400)}`);
-  }
-
+  const binName = process.platform === 'win32' ? 'specbank.exe' : 'specbank';
+  const specbankBin = join(TARGET_DIR, 'release', binName);
   const ffiLibName = process.platform === 'win32'
     ? 'specbank_ffi.dll'
     : process.platform === 'darwin'
       ? 'libspecbank_ffi.dylib'
       : 'libspecbank_ffi.so';
   const ffiLibPath = join(TARGET_DIR, 'release', ffiLibName);
-  const cargoBuildFfiOk = cargoBuildOk && existsSync(ffiLibPath);
-  if (!cargoBuildFfiOk) {
-    notes.push(`specbank-ffi release library missing after workspace build (libExists=${existsSync(ffiLibPath)})`);
+
+  // 3. Release build (or prebuilt binary check in --ci mode to avoid double-building Rust)
+  let cargoBuildOk;
+  let cargoBuildFfiOk;
+  if (wantCi) {
+    cargoBuildOk = existsSync(specbankBin);
+    if (!cargoBuildOk) {
+      notes.push(`prebuilt release binary missing for --ci (${specbankBin}); run cargo build --workspace --release --locked first`);
+    }
+    cargoBuildFfiOk = cargoBuildOk && existsSync(ffiLibPath);
+    if (!cargoBuildFfiOk) {
+      notes.push(`prebuilt specbank-ffi release library missing for --ci (${ffiLibPath})`);
+    }
+  } else {
+    const buildRes = runCommand('cargo', ['build', '--workspace', '--release', '--locked', '--target-dir', TARGET_DIR], { env: PINNED_CARGO_ENV });
+    cargoBuildOk = buildRes.status === 0;
+    if (!cargoBuildOk) {
+      notes.push(`cargo build --workspace --release --locked exited ${buildRes.status}: ${(buildRes.stderr || buildRes.stdout).trim().slice(-400)}`);
+    }
+    cargoBuildFfiOk = cargoBuildOk && existsSync(ffiLibPath);
+    if (!cargoBuildFfiOk) {
+      notes.push(`specbank-ffi release library missing after workspace build (libExists=${existsSync(ffiLibPath)})`);
+    }
   }
 
-  // 4. cargo test --release --locked (per target for exact file attribution without stdout/stderr interleaving)
-  const parsedTests = cargoBuildOk && cargoBuildFfiOk
-    ? runAllCargoTests()
-    : { ok: false, exitStatus: -1, results: [], summaryCount: 0, summaryPassed: 0, summaryFailed: 0, summaryIgnored: 0, error: 'skipped due to build failure' };
+  // 4 & 4b. Cargo & SDK/integration suites (skipped in --ci where CI runs them prior to verify.mjs --ci)
+  let parsedTests = { ok: true, exitStatus: 0, results: [], summaryCount: 0, summaryPassed: 0, summaryFailed: 0, summaryIgnored: 0, error: null };
+  let sdkPyRes = { ok: true, exitStatus: 0, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: null };
+  let sdkNodeRes = { ok: true, exitStatus: 0, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: null };
+  let integRes = { ok: true, exitStatus: 0, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: null };
+  if (!wantCi) {
+    parsedTests = cargoBuildOk && cargoBuildFfiOk
+      ? runAllCargoTests()
+      : { ok: false, exitStatus: -1, results: [], summaryCount: 0, summaryPassed: 0, summaryFailed: 0, summaryIgnored: 0, error: 'skipped due to build failure' };
+    if (!parsedTests.ok) {
+      notes.push(`cargo test --release --locked failed: ${parsedTests.error}`);
+    }
+
+    const pyBin = findPython();
+    sdkPyRes = cargoBuildOk && cargoBuildFfiOk
+      ? runScriptSuite('tests/sdk_python.py', pyBin, [], /^\[PASS\]\s+([A-Za-z0-9_]+)\b/, /^ALL PYTHON SDK TESTS PASSED$/)
+      : { ok: false, exitStatus: -1, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: 'skipped due to build failure' };
+    if (!sdkPyRes.ok) notes.push(sdkPyRes.error);
+
+    sdkNodeRes = cargoBuildOk
+      ? runScriptSuite('tests/sdk_node.mjs', process.execPath, [], /^\[PASS\]\s+([A-Za-z0-9_]+)\b/, /^ALL NODE SDK TESTS PASSED$/)
+      : { ok: false, exitStatus: -1, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: 'skipped due to build failure' };
+    if (!sdkNodeRes.ok) notes.push(sdkNodeRes.error);
+
+    integRes = cargoBuildOk && cargoBuildFfiOk
+      ? runScriptSuite('tests/integrations_test.py', pyBin, [], /^PASS\s+([A-Za-z0-9_]+)\b/, /^OK:\s+(\d+)\/(\d+)\s+integration tests passed$/)
+      : { ok: false, exitStatus: -1, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: 'skipped due to build failure' };
+    if (!integRes.ok) notes.push(integRes.error);
+  }
   const cargoTestOk = parsedTests.ok;
-  if (!cargoTestOk) {
-    notes.push(`cargo test --release --locked failed: ${parsedTests.error}`);
-  }
-
-  // 4b. Phase 2 Python SDK, Node SDK, and custom-pilot/integrations test suites
-  const pyBin = findPython();
-  const sdkPyRes = cargoBuildOk && cargoBuildFfiOk
-    ? runScriptSuite('tests/sdk_python.py', pyBin, [], /^\[PASS\]\s+([A-Za-z0-9_]+)\b/, /^ALL PYTHON SDK TESTS PASSED$/)
-    : { ok: false, exitStatus: -1, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: 'skipped due to build failure' };
-  if (!sdkPyRes.ok) notes.push(sdkPyRes.error);
-
-  const sdkNodeRes = cargoBuildOk
-    ? runScriptSuite('tests/sdk_node.mjs', process.execPath, [], /^\[PASS\]\s+([A-Za-z0-9_]+)\b/, /^ALL NODE SDK TESTS PASSED$/)
-    : { ok: false, exitStatus: -1, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: 'skipped due to build failure' };
-  if (!sdkNodeRes.ok) notes.push(sdkNodeRes.error);
-
-  const integRes = cargoBuildOk && cargoBuildFfiOk
-    ? runScriptSuite('tests/integrations_test.py', pyBin, [], /^PASS\s+([A-Za-z0-9_]+)\b/, /^OK:\s+(\d+)\/(\d+)\s+integration tests passed$/)
-    : { ok: false, exitStatus: -1, results: [], passedCount: 0, failedCount: 0, skippedCount: 0, error: 'skipped due to build failure' };
-  if (!integRes.ok) notes.push(integRes.error);
 
   const allTestResults = [
     ...parsedTests.results,
@@ -1821,8 +1976,6 @@ function main() {
   const totalTestsCount = allTestResults.length;
 
   // 5. specbank verify --json on fresh temp state dir + V8 parity
-  const binName = process.platform === 'win32' ? 'specbank.exe' : 'specbank';
-  const specbankBin = join(TARGET_DIR, 'release', binName);
   const binarySha256 = (cargoBuildOk && existsSync(specbankBin))
     ? createHash('sha256').update(readFileSync(specbankBin)).digest('hex')
     : null;
@@ -1986,8 +2139,190 @@ function main() {
     }
   }
 
-  // 10-14. Serialize all evidence reads, runtime.log / history.jsonl appends, and publication under inter-process lock
-  const record = withEvidenceLockSync(() => {
+  // 10-14. Read-only --ci mode writes exclusively to os.tmpdir() (never touching .grace/evidence/*);
+  // normal mode serializes all evidence reads, appends, and atomic publication under inter-process lock.
+  const record = wantCi ? (() => {
+    const ciEvidenceDir = mkdtempSync(join(tmpdir(), 'specbank-verify-ci-'));
+    const ciRuntimeLog = join(ciEvidenceDir, 'runtime.log');
+    const ciEvidenceJson = join(ciEvidenceDir, 'evidence.json');
+    const ciLatestJson = join(ciEvidenceDir, 'latest.json');
+    const ciHistoryJsonl = join(ciEvidenceDir, 'history.jsonl');
+    try {
+      const verdictTs = new Date().toISOString();
+      const v8VerifiedOk = Boolean(specbankVerifyOk && v8Result.pass);
+      const v8PassCount = Object.values(v8Result.perPilot).filter((x) => x.pass).length;
+      const tempVerdicts = [
+        formatRuntimeVerdict(
+          verdictTs,
+          'R-DIFF.v8-parity',
+          v8VerifiedOk,
+          `pilots=${v8PassCount}/3 golden=${v8Result.totalGolden} promoted=${v8Result.totalPromoted} witness=${v8Result.totalWitness} total=${v8Result.totalVectors} V8==wasmtime+0xA5+IN-immutable`,
+          hashAfter,
+        ),
+      ];
+      if (uiResult) {
+        tempVerdicts.push(
+          formatRuntimeVerdict(verdictTs, 'R-UI.e2e-cycle', uiResult.pass, sanitizeNote(uiResult.detail), hashAfter),
+        );
+      }
+      appendRuntimeVerdicts(ciRuntimeLog, tempVerdicts);
+
+      let runtimeParsed = parseRuntimeLog(readFileSync(ciRuntimeLog, 'utf8'), hashAfter);
+      if (runtimeParsed.malformed > 0) {
+        notes.push(`temp runtime.log has ${runtimeParsed.malformed} malformed line(s)`);
+      }
+      let trace = traceGraceStatic(reqParsed, graphParsed, verifParsed, runtimeParsed, { requireUiLog: wantUi });
+
+      if (trace.parseErrors.length) notes.push(...trace.parseErrors);
+      if (trace.unsupportedEvidence.length) notes.push(...trace.unsupportedEvidence);
+      if (trace.duplicateIds.length) notes.push(`duplicate IDs: ${trace.duplicateIds.join(', ')}`);
+      if (trace.unknownIds.length) notes.push(`unknown IDs: ${trace.unknownIds.join(', ')}`);
+      if (trace.invalidOwners.length) notes.push(`invalid owners: ${trace.invalidOwners.join(', ')}`);
+      if (trace.missingReverseLinks.length) notes.push(`missing reverse graph links: ${trace.missingReverseLinks.join(', ')}`);
+      if (trace.missingTestSymbols.length) {
+        notes.push(`missing test symbols (${trace.missingTestSymbols.length}): ${trace.missingTestSymbols.slice(0, 8).join(', ')}`);
+      }
+
+      const otherBlocking = trace.blockingNonPassing.filter((x) => x.id !== 'R-EVIDENCE.runtime-log');
+      if (otherBlocking.length > 0) {
+        notes.push(`blocking non-traced invariants (${otherBlocking.length}): ${otherBlocking.map((x) => `${x.id}=${x.state}`).join(', ')}`);
+      }
+
+      const ALLOWED_KILL_STAGES = new Set(['g0', 'g1', 'g2', 'g3']);
+      const negTotal = evidenceObj?.negative_proofs?.length ?? 0;
+      const negPass = evidenceObj?.negative_proofs?.filter((n) => n.expected === n.actual && n.state_unchanged).length ?? 0;
+      const secTotal = evidenceObj?.security_tests?.length ?? 0;
+      const secPass = evidenceObj?.security_tests?.filter((s) => s.pass).length ?? 0;
+      let mutTotal = 0;
+      let mutKilled = 0;
+      if (evidenceObj?.pilots) {
+        for (const p of Object.values(evidenceObj.pilots)) {
+          for (const m of p.mutants || []) {
+            mutTotal += 1;
+            if (ALLOWED_KILL_STAGES.has(m.killed_by)) mutKilled += 1;
+          }
+        }
+      }
+      const evidenceProofsOk = negTotal > 0 && negPass === negTotal
+        && secTotal > 0 && secPass === secTotal
+        && mutTotal > 0 && mutKilled === mutTotal;
+      if (!evidenceProofsOk) {
+        notes.push(`evidence proof counts incomplete: negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal}`);
+      }
+
+      const graceXmlTraceOk = trace.parseErrors.length === 0
+        && trace.unsupportedEvidence.length === 0
+        && trace.duplicateIds.length === 0
+        && trace.unknownIds.length === 0
+        && trace.invalidOwners.length === 0
+        && trace.missingReverseLinks.length === 0
+        && trace.missingTestSymbols.length === 0
+        && otherBlocking.length === 0;
+
+      const preLogOk = !midRunEdit
+        && cargoBuildOk
+        && cargoBuildFfiOk
+        && specbankVerifyOk
+        && v8VerifiedOk
+        && threeImplAllOk
+        && webCheck.pass
+        && evidenceProofsOk
+        && (!wantUi || Boolean(uiResult?.pass))
+        && runtimeParsed.malformed === 0
+        && graceXmlTraceOk;
+
+      const summaryLine = formatRuntimeVerdict(
+        new Date().toISOString(),
+        'R-EVIDENCE.runtime-log',
+        preLogOk,
+        `mode=ci verdict=${preLogOk ? 'PASS' : 'FAIL'} pilots=${PILOTS.length} negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal} promoted=${v8Result.totalPromoted} v8=${v8Result.pass ? 'ok' : 'fail'}`,
+        hashAfter,
+      );
+      appendRuntimeVerdicts(ciRuntimeLog, [summaryLine]);
+      runtimeParsed = parseRuntimeLog(readFileSync(ciRuntimeLog, 'utf8'), hashAfter);
+      trace = traceGraceStatic(reqParsed, graphParsed, verifParsed, runtimeParsed, { requireUiLog: wantUi });
+
+      const publishGateOk = canPublishEvidence(evidenceObj, {
+        hashBefore,
+        hashLocked: hashAfter,
+        fullHashBefore,
+        fullHashLocked: fullHashAfter,
+        binarySha256,
+        midRunEdit,
+        wantQuick: false,
+        isPartial: false,
+      });
+      if (!publishGateOk) {
+        notes.push('evidence publication guard failed for --ci temp roundtrip');
+      }
+
+      const finalOk = preLogOk
+        && publishGateOk
+        && trace.blockingNonPassing.length === 0
+        && trace.invCounts.total > 0
+        && (trace.invCounts.mapped + trace.invCounts.verified + (wantUi ? 0 : trace.invCounts.gapOnly)) === trace.invCounts.total
+        && runtimeParsed.malformed === 0;
+
+      if (publishGateOk && evidenceObj) {
+        evidenceObj.verdict = finalOk ? 'PASS' : 'FAIL';
+        atomicWriteSync(ciEvidenceJson, `${JSON.stringify(evidenceObj, null, 2)}\n`);
+      }
+
+      const rec = {
+        schema: 'specbank.grace.latest.v1',
+        mode: 'ci',
+        at: startedAt,
+        codeHash: hashAfter,
+        fullSourceSha256: fullHashAfter,
+        builtSourceSha256: evidenceObj?.built_source_sha256 ?? null,
+        binarySha256,
+        codeFiles: fileCount,
+        mappedTestsCount: trace.mappedTestsCount,
+        ok: finalOk,
+        gates: {
+          cargoBuild: cargoBuildOk ? 'prebuilt' : 'fail',
+          cargoBuildFfi: cargoBuildFfiOk ? 'prebuilt' : 'fail',
+          cargoTest: 'external-ci',
+          sdkPython: 'external-ci',
+          sdkNode: 'external-ci',
+          integrations: 'external-ci',
+          graceXmlTrace: graceXmlTraceOk ? 'pass' : 'fail',
+          specbankVerify: specbankVerifyOk ? 'pass' : 'fail',
+          v8Parity: v8Result.pass ? 'pass' : 'fail',
+          threeImplGolden: threeImplAllOk ? 'pass' : 'fail',
+          webNoInnerHtml: webCheck.pass ? 'pass' : 'fail',
+          uiE2e: wantUi ? (uiResult?.pass ? 'pass' : 'fail') : 'skip',
+        },
+        tests: {
+          total: 0,
+          passed: 0,
+          failed: 0,
+          ignored: 0,
+        },
+        invariants: trace.invCounts,
+        runtime: {
+          verdicts: runtimeParsed.verdicts.length,
+          malformed: runtimeParsed.malformed,
+        },
+        requirements: trace.reqStates.map((r) => ({
+          id: r.id,
+          status: r.status,
+          state: r.state,
+          verified: r.invariants.filter((i) => i.state === 'verified' || i.state === 'mapped').length,
+          total: r.invariants.length,
+        })),
+        nonPassing: trace.nonPassing,
+        failed: [],
+        notes: notes.map((n) => sanitizeNote(n)),
+      };
+
+      appendHistory(rec, ciHistoryJsonl);
+      atomicWriteSync(ciLatestJson, `${JSON.stringify(rec)}\n`);
+      return rec;
+    } finally {
+      try { rmSync(ciEvidenceDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  })() : withEvidenceLockSync(() => {
     // Re-check code_hash AFTER acquiring lock so edits made during lock contention fail closed.
     const { codeHash: hashLocked, fullSha256: fullHashLocked } = computeCodeHash(ROOT);
     const midRunEditLocked = midRunEdit || hashBefore !== hashLocked || fullHashBefore !== fullHashLocked;

@@ -25,6 +25,8 @@ exclude = [
     "**/__pycache__/*",
     "*.pyc",
     ".github/*",
+    "AGENTS.md",
+    "REVIEW.md",
 ]
 
 [lib]

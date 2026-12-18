@@ -183,6 +183,17 @@ jobs:
           set -euo pipefail
           python -X utf8 tests/integrations_test.py
 
+      - name: Run GRACE traceability, V8 WASM parity, 3-impl golden, and specbank verify (--ci, read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node verify.mjs --ci
+          if [ -n "$(git status --porcelain -- .grace/evidence)" ]; then
+            echo "ERROR: verify.mjs --ci mutated .grace/evidence/" >&2
+            git status --short -- .grace/evidence >&2
+            exit 1
+          fi
+
       - name: Installed-archive smoke test (real archive pack + extract, spaced path, verify --quick, zero-compiler SDKs)
         shell: bash
         run: |

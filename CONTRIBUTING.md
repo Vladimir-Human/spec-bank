@@ -15,7 +15,7 @@ Thank you for your interest in contributing to `spec-bank`. Small, focused pull 
 
 ## Local Development Workflow
 
-Run these checks locally before opening a pull request:
+Run these checks locally before opening a pull request (after a release build, use `node verify.mjs --ci` for read-only GRACE/V8/3-impl CI parity or `node verify.mjs --ui` for full EBT evidence publication; see [REVIEW.md](REVIEW.md) for the PR review failure rubric):
 
 ### 1. Format and Lint
 
