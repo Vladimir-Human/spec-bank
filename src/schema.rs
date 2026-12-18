@@ -489,6 +489,14 @@ pub struct Evidence {
     pub schema: String,
     pub ts: String,
     pub code_hash: String,
+    #[serde(default)]
+    pub source_tree_present: bool,
+    #[serde(default)]
+    pub built_source_sha256: String,
+    #[serde(default)]
+    pub disk_source_sha256: String,
+    #[serde(default)]
+    pub binary_sha256: String,
     pub toolchain: EvidenceToolchain,
     pub pilots: BTreeMap<String, PilotEvidence>,
     pub negative_proofs: Vec<NegativeProof>,

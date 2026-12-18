@@ -571,10 +571,25 @@ fn dot_reply_parser_accepts_valid_and_line_ranges_and_rejects_malformed() {
     assert_eq!(cand.binding, b);
     assert_eq!(std::str::from_utf8(&cand.src).unwrap().trim(), good_c);
 
-    // Positive 2: CRLF + UTF-8 BOM accepted cleanly
-    let crlf_bom = format!("\u{FEFF}{}", reply.replace('\n', "\r\n"));
-    let cand_crlf = doctor::parse_dot_reply(&crlf_bom).expect("CRLF + BOM must parse");
-    assert_eq!(cand_crlf.src, cand.src);
+    // Positive 2 (SB-P1-5): canonical heal-v2 is raw LF-only; UTF-8 BOM, CRLF, bare CR, and NUL
+    // are ALL strictly rejected with ErrDotReplyMalformed.
+    let bom_reply = format!("\u{FEFF}{reply}");
+    let crlf_reply = reply.replace('\n', "\r\n");
+    let nul_reply = reply.replacen("checked:", "checked:\0", 1);
+    for (label, bad_enc) in [
+        ("UTF-8 BOM", bom_reply),
+        ("CRLF line endings", crlf_reply),
+        ("embedded NUL byte", nul_reply),
+    ] {
+        let err = doctor::parse_dot_reply(&bad_enc)
+            .err()
+            .unwrap_or_else(|| panic!("SB-P1-5: {label} must fail closed"));
+        assert_eq!(
+            err.code,
+            ErrCode::ErrDotReplyMalformed,
+            "SB-P1-5: {label} expected ErrDotReplyMalformed, got {err:?}"
+        );
+    }
 
     // Positive 2b (S3-09): exact bytes between markers preserved (including trailing spaces/tabs!)
     let ws_code = "#include \"slot_abi.h\"   \nstatic i32 slot_impl(const u8 *in, u32 n, u8 *out, u32 cap){(void)in;(void)n;(void)out;(void)cap;return 0;}\t  \nstatic void slot_reset_impl(void){}\t\nSLOT_DEFINE()  ";
@@ -603,8 +618,53 @@ fn dot_reply_parser_accepts_valid_and_line_ranges_and_rejects_malformed() {
         .expect("SPEC_CONFLICT -> ErrDoctorUnsat");
     assert_eq!(err_c.code, ErrCode::ErrDoctorUnsat);
 
+    // Positive 3b (INT-01 alignment): untagged ```\nUNSAT AND tagged ```UNSAT / ```SPEC_CONFLICT
+    // paired with Block 1 ```json binding MUST all parse cleanly to ReplyBody::Unsat.
+    let binding_json = serde_json::to_string_pretty(&serde_json::json!({
+        "binding": &b,
+        "root_cause": ["pilot_spec.md:12: unreachable"],
+    }))
+    .unwrap();
+    for (label, b2_fence) in [
+        ("untagged UNSAT", "```\nUNSAT\nclause §6.1 unreachable\n```"),
+        (
+            "text-tagged UNSAT",
+            "```text\nUNSAT\nclause §6.1 unreachable\n```",
+        ),
+        (
+            "txt-tagged SPEC_CONFLICT",
+            "```txt\nSPEC_CONFLICT\nclause A vs clause B\n```",
+        ),
+        ("tagged UNSAT", "```UNSAT\nclause §6.1 unreachable\n```"),
+        (
+            "tagged UNSAT with matching header",
+            "```UNSAT\nUNSAT\nclause §6.1 unreachable\n```",
+        ),
+        (
+            "tagged SPEC_CONFLICT",
+            "```SPEC_CONFLICT\nclause A vs clause B\n```",
+        ),
+    ] {
+        let rep = format!(
+            "checked: pilot_spec.md\nnot checked: compilation\n```json\n{binding_json}\n```\n{b2_fence}\n{SENTINEL}\n"
+        );
+        let parsed = doctor::parse_reply_full(&rep)
+            .unwrap_or_else(|e| panic!("{label} must parse cleanly, got {e:?}"));
+        assert!(
+            matches!(parsed.body, ReplyBody::Unsat(ref s) if s.starts_with("UNSAT") || s.starts_with("SPEC_CONFLICT")),
+            "{label} parsed unexpected body: {:?}",
+            parsed.body
+        );
+    }
+
     // Negative red-checks -> ALL must return ErrDotReplyMalformed!
     let malformed_cases: Vec<(&str, String)> = vec![
+        (
+            "bare UNSAT without json binding block",
+            format!(
+                "checked: spec\nnot checked: compile\n```UNSAT\nmissing binding\n```\n{SENTINEL}\n"
+            ),
+        ),
         ("missing sentinel", reply.replace(SENTINEL, "")),
         ("text after sentinel", format!("{reply}trailing chatter\n")),
         ("duplicate sentinel", format!("{SENTINEL}\n{reply}")),
@@ -661,6 +721,75 @@ fn dot_reply_parser_accepts_valid_and_line_ranges_and_rejects_malformed() {
         (
             "BLOCKED reply",
             format!("BLOCKED: subagent unavailable\n{SENTINEL}\n"),
+        ),
+        // SB-P1-5 golden corpus: Block 2 strict tag dispatch & canonical framing
+        (
+            "SB-P1-5: ```c fence containing UNSAT must NEVER classify as UNSAT",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```c\nUNSAT\nclause unreachable\n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: ```c fence containing SPEC_CONFLICT must NEVER classify as UNSAT",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```c\nSPEC_CONFLICT\nclause A vs B\n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: ```UNSAT fence with conflicting SPEC_CONFLICT marker",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```UNSAT\nSPEC_CONFLICT\nwrong marker\n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: ```SPEC_CONFLICT fence with conflicting UNSAT marker",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```SPEC_CONFLICT\nUNSAT\nwrong marker\n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: untagged UNSAT without rationale",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```\nUNSAT\n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: tagged UNSAT with empty body",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```UNSAT\n   \n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: tagged UNSAT with marker line only and no rationale",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```UNSAT\nUNSAT\n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: unsupported Block 2 language tag",
+            format!(
+                "checked: spec\nnot checked: compile\n```json\n{binding_json}\n```\n```python\nUNSAT\nreason\n```\n{SENTINEL}\n"
+            ),
+        ),
+        (
+            "SB-P1-5: uppercase JSON tag on Block 1",
+            reply.replacen("```json", "```JSON", 1),
+        ),
+        (
+            "SB-P1-5: tilde fence rejected",
+            reply.replacen("```c", "~~~c", 1),
+        ),
+        (
+            "SB-P1-5: double trailing LF after sentinel",
+            format!("{reply}\n"),
+        ),
+        (
+            "SB-P1-5: non-64-hex spec_sha256 in binding",
+            reply.replacen(&b.spec_sha256, "short_sha", 1),
+        ),
+        (
+            "SB-P1-5: invalid base_bank marker in binding",
+            reply.replacen("\"base_bank\": \"A\"", "\"base_bank\": \"C\"", 1),
         ),
     ];
     for (label, bad) in malformed_cases {
@@ -2119,4 +2248,429 @@ fn w6r2_witness_zero_coverage_fails_closed_while_hidden_only_succeeds() {
             "custom witness with generated rounds > 0 must succeed after hidden exhaustion",
         );
     assert!(c_probes_only.clean);
+}
+
+#[test]
+fn council_as01_active_incident_pointer_recovery_without_minting_new_id() {
+    use specbank::custom::PilotKey;
+    use specbank::inbox;
+
+    let tmp = TempDir::new("as01-ptr-recover");
+    let root = repo_root();
+    let state = tmp.path().join("state");
+    let ctx = Ctx::open(&root, Some(&state)).expect("Ctx::open");
+    let p = PilotId::RuPriceNormalizer;
+    let key = PilotKey::Builtin(p);
+    let _bank = Bank::init(&ctx, p, false, 0xA501).expect("init faulty");
+
+    let pack1 = doctor::stage(&ctx, p, None).expect("initial stage");
+    let pstate = state.join(p.name());
+    let ptr_path = pstate.join("active_incident.json");
+    let orig_ptr: specbank::schema::ActiveIncident =
+        serde_json::from_slice(&fs::read(&ptr_path).expect("read active_incident.json"))
+            .expect("parse active_incident.json");
+    let ledger_len_after_stage = ledger::read_verified(&bank::ledger_path(&ctx, p))
+        .expect("read ledger")
+        .len();
+
+    // 1) Simulate crash after committed ledger write but before active_incident.json publish:
+    fs::remove_file(&ptr_path).expect("remove active_incident.json");
+
+    // 1a) Strictly read-only doctor_status MUST recover active_incident_id/dir from verified ledger
+    //     with ZERO writes and ZERO .lock creation!
+    let lock_file = pstate.join(".lock");
+    let _ = fs::remove_file(&lock_file);
+    let ctx_ro = Ctx::open_readonly(&root, Some(&state), None).expect("Ctx::open_readonly");
+    let dstat = inbox::doctor_status(&ctx_ro, Some(&key), None, None).expect("doctor_status");
+    assert_eq!(dstat.pilots.len(), 1);
+    assert_eq!(
+        dstat.pilots[0].active_incident_id.as_deref(),
+        Some(orig_ptr.incident_id.as_str()),
+        "A-S-01: doctor_status must recover active_incident_id read-only from ledger"
+    );
+    assert_eq!(
+        dstat.pilots[0].active_incident_dir_rel.as_deref(),
+        Some(orig_ptr.dir.as_str()),
+        "A-S-01: doctor_status must recover active_incident_dir_rel read-only from ledger"
+    );
+    assert!(
+        !ptr_path.exists(),
+        "doctor_status must stay strictly read-only"
+    );
+    assert!(!lock_file.exists(), "doctor_status must never create .lock");
+
+    // 1b) binding_for_src recovers the committed incident binding
+    let recovered_b = doctor::binding_for_src(&ctx, p, None).expect("binding_for_src");
+    let inc_orig: Incident =
+        serde_json::from_slice(&fs::read(pack1.join("incident.json")).unwrap()).unwrap();
+    assert_eq!(recovered_b, inc_orig.binding);
+
+    // 1c) Next doctor::stage recovers active_incident.json pointing to exact pack1 WITHOUT minting
+    //     a sibling dir or appending another stage ledger entry.
+    let pack_rec = doctor::stage(&ctx, p, None).expect("recovering stage");
+    assert_eq!(pack_rec, pack1, "A-S-01: must recover existing pack1 dir");
+    let healed_ptr: specbank::schema::ActiveIncident =
+        serde_json::from_slice(&fs::read(&ptr_path).unwrap()).unwrap();
+    assert_eq!(healed_ptr, orig_ptr);
+    let ledger_len_after_rec = ledger::read_verified(&bank::ledger_path(&ctx, p))
+        .unwrap()
+        .len();
+    assert_eq!(
+        ledger_len_after_rec, ledger_len_after_stage,
+        "A-S-01: pointer recovery must NOT append a duplicate stage ledger entry"
+    );
+    let inc_dirs: Vec<_> = fs::read_dir(pstate.join("incidents"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(
+        inc_dirs.len(),
+        1,
+        "A-S-01: pointer recovery must NOT mint a new incident dir"
+    );
+
+    // 2) Corrupt active_incident.json: doctor_status still fails closed (ErrTampered),
+    //    while stage_for_key repairs the pointer from the verified ledger without minting.
+    fs::write(&ptr_path, b"{corrupt_json").unwrap();
+    let err_ro = inbox::doctor_status(&ctx_ro, Some(&key), None, None).unwrap_err();
+    assert_eq!(err_ro.code, ErrCode::ErrTampered);
+    let pack_rec2 = doctor::stage_for_key(&ctx, &key, None, None).expect("stage_for_key recover");
+    assert_eq!(pack_rec2, pack1);
+    let healed_ptr2: specbank::schema::ActiveIncident =
+        serde_json::from_slice(&fs::read(&ptr_path).unwrap()).unwrap();
+    assert_eq!(healed_ptr2, orig_ptr);
+    assert_eq!(
+        ledger::read_verified(&bank::ledger_path(&ctx, p))
+            .unwrap()
+            .len(),
+        ledger_len_after_stage
+    );
+}
+
+#[test]
+fn council_as02_g4_post_swap_recovery_required_refuses_silent_retry() {
+    use specbank::custom::PilotKey;
+
+    let tmp = TempDir::new("as02-g4-recovery");
+    let root = repo_root();
+    let state = tmp.path().join("state");
+    let ctx = Ctx::open(&root, Some(&state)).expect("Ctx::open");
+    let p = PilotId::RuPriceNormalizer;
+    let key = PilotKey::Builtin(p);
+    let bank = Bank::init(&ctx, p, false, 0xA502).expect("init faulty");
+    let active_sha = bank.active().sha256().to_string();
+
+    // 1) Structured rollback failure report -> typed G4RecoveryRequired + RECOVERY_REQUIRED(gen=...)
+    let g4_rollback_fail = oracle::GateReport {
+        marks: GateMarks {
+            g0: GateMark::Pass,
+            g1: GateMark::Pass,
+            g2: GateMark::Pass,
+            g3: GateMark::Pass,
+            g4: GateMark::Fail,
+        },
+        receipt: None,
+        stats: serde_json::json!({
+            "recovery_required": {
+                "required": true,
+                "phase": "rollback_failed",
+                "target_gen": 7,
+                "active_wasm_sha256": active_sha,
+                "cause_code": "ERR_BANK_HASH_MISMATCH",
+                "detail": "rollback failed: ERR_BANK_HASH_MISMATCH: tampered standby",
+            }
+        }),
+    };
+    let rec = doctor::g4_recovery_required(7, &g4_rollback_fail)
+        .expect("must extract typed G4RecoveryRequired");
+    assert_eq!(rec.target_gen, 7);
+    assert_eq!(rec.phase, "rollback_failed");
+    assert_eq!(rec.cause_code, ErrCode::ErrBankHashMismatch);
+    let err = doctor::check_g4_commit_error(7, &g4_rollback_fail)
+        .expect_err("must return typed RECOVERY_REQUIRED error");
+    assert_eq!(err.code, ErrCode::ErrBankHashMismatch);
+    assert!(
+        err.detail.contains("RECOVERY_REQUIRED(gen=7"),
+        "expected RECOVERY_REQUIRED(gen=7...), got: {}",
+        err.detail
+    );
+
+    // 2) restage_after & restage_after_for_key MUST refuse silent retry when a G4 rejected receipt
+    //    reports bank_active_unchanged == false (post-swap failure left unrecovered).
+    let rc = oracle::ReceiptCtx::standalone(&ctx, p, &active_sha, 1);
+    let mut bad_r = oracle::receipt_from(
+        &rc,
+        &oracle::Failure::simple("g4", "canary", ErrCode::ErrCanaryFailed, "rollback failed"),
+    );
+    bad_r.bank_active_unchanged = false;
+    let e1 = doctor::restage_after(&ctx, p, &bad_r)
+        .expect_err("restage_after must refuse silent retry after unrecovered post-swap G4");
+    assert_eq!(e1.code, ErrCode::ErrTampered);
+    assert!(e1.detail.contains("RECOVERY_REQUIRED(gen="));
+
+    let e2 = doctor::restage_after_for_key(&ctx, &key, None, &bad_r).expect_err(
+        "restage_after_for_key must refuse silent retry after unrecovered post-swap G4",
+    );
+    assert_eq!(e2.code, ErrCode::ErrTampered);
+    assert!(e2.detail.contains("RECOVERY_REQUIRED(gen="));
+}
+
+#[test]
+fn council_as04_retry_from_bounded_and_parsed_before_lock_and_digest_checked_under_lock() {
+    use specbank::custom::PilotKey;
+
+    let tmp = TempDir::new("as04-retry-prelock");
+    let root = repo_root();
+    let state = tmp.path().join("state");
+    let ctx = Ctx::open(&root, Some(&state)).expect("Ctx::open");
+    let p = PilotId::RuPriceNormalizer;
+    let key = PilotKey::Builtin(p);
+    let _bank = Bank::init(&ctx, p, false, 0xA504).expect("init faulty");
+    let rdir = state.join(p.name()).join("receipts");
+    fs::create_dir_all(&rdir).unwrap();
+
+    // Oversized (> 1 MiB) retry file
+    let big_path = rdir.join("oversized.json");
+    fs::write(
+        &big_path,
+        vec![b' '; (doctor::MAX_RETRY_RECEIPT_BYTES as usize) + 64],
+    )
+    .unwrap();
+
+    // Duplicate-key JSON retry file
+    let dup_path = rdir.join("dup.json");
+    fs::write(
+        &dup_path,
+        b"{\"schema\":\"specbank.receipt.v1\",\"schema\":\"specbank.receipt.v1\"}",
+    )
+    .unwrap();
+
+    // Outside-receipts escape file
+    let outside_path = tmp.path().join("outside.json");
+    fs::write(&outside_path, b"{}").unwrap();
+
+    // Hold the pilot lock exclusively while calling doctor::stage / stage_for_key!
+    // If parsing/bounding happened AFTER locking, these calls would fail with ErrLocked.
+    let held_lock = fsx::lock_pilot(&state, p).expect("hold pilot lock");
+
+    let e_big = doctor::stage(&ctx, p, Some(&big_path))
+        .expect_err("oversized --retry-from must be rejected before lock");
+    assert_eq!(
+        e_big.code,
+        ErrCode::ErrSourceTooLarge,
+        "A-S-04: oversized receipt must fail with ErrSourceTooLarge before ErrLocked, got {e_big:?}"
+    );
+
+    let e_dup = doctor::stage_for_key(&ctx, &key, None, Some(&dup_path))
+        .expect_err("duplicate-key --retry-from must be rejected before lock");
+    assert_eq!(
+        e_dup.code,
+        ErrCode::ErrBadName,
+        "A-S-04: duplicate-key receipt must fail with ErrBadName before ErrLocked, got {e_dup:?}"
+    );
+
+    let e_out = doctor::stage(&ctx, p, Some(&outside_path))
+        .expect_err("outside --retry-from must be rejected before lock");
+    assert_eq!(
+        e_out.code,
+        ErrCode::ErrBadName,
+        "A-S-04: outside receipt must fail with ErrBadName before ErrLocked, got {e_out:?}"
+    );
+
+    // Confirm lock IS genuinely held (normal stage without --retry-from hits ErrLocked).
+    let e_lock = doctor::stage(&ctx, p, None).expect_err("stage without retry must hit ErrLocked");
+    assert_eq!(e_lock.code, ErrCode::ErrLocked);
+    drop(held_lock);
+}
+
+#[test]
+fn council_as05_duplicate_and_empty_vector_ids_rejected_on_ingest() {
+    use specbank::custom::PilotKey;
+
+    let tmp = TempDir::new("as05-dup-vectors");
+    let root = repo_root();
+    let state = tmp.path().join("state");
+    let ctx = Ctx::open(&root, Some(&state)).expect("Ctx::open");
+    let p = PilotId::RuPriceNormalizer;
+    let key = PilotKey::Builtin(p);
+    let _bank = Bank::init(&ctx, p, true, 0xA505).expect("init good");
+
+    // 0) Sanity: valid distinct IDs load cleanly (proves negative checks below trip strictly on ID rules)
+    let ok_jsonl = tmp.path().join("ok_golden.jsonl");
+    fs::write(
+        &ok_jsonl,
+        concat!(
+            "{\"id\":\"v_ok_1\",\"in_utf8\":\"100\",\"ret\":0,\"out_hex\":\"\"}\n",
+            "{\"id\":\"v_ok_2\",\"in_utf8\":\"200\",\"ret\":0,\"out_hex\":\"\"}\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        pilot::load_vectors(&ok_jsonl)
+            .expect("distinct ids must load")
+            .len(),
+        2
+    );
+
+    // 1) Duplicate vector id inside a single JSONL file -> ErrIo
+    let dup_jsonl = tmp.path().join("dup_golden.jsonl");
+    fs::write(
+        &dup_jsonl,
+        concat!(
+            "{\"id\":\"v_dup\",\"in_utf8\":\"100\",\"ret\":0,\"out_hex\":\"\"}\n",
+            "{\"id\":\"v_dup\",\"in_utf8\":\"200\",\"ret\":0,\"out_hex\":\"\"}\n"
+        ),
+    )
+    .unwrap();
+    let err_dup = pilot::load_vectors(&dup_jsonl).expect_err("duplicate vector id must fail");
+    assert_eq!(err_dup.code, ErrCode::ErrIo);
+    assert!(
+        err_dup.detail.contains("duplicate vector id"),
+        "unexpected detail: {}",
+        err_dup.detail
+    );
+
+    // 2) Empty vector id -> ErrIo
+    let empty_id_jsonl = tmp.path().join("empty_id.jsonl");
+    fs::write(
+        &empty_id_jsonl,
+        "{\"id\":\"   \",\"in_utf8\":\"100\",\"ret\":0,\"out_hex\":\"\"}\n",
+    )
+    .unwrap();
+    let err_empty = pilot::load_vectors(&empty_id_jsonl).expect_err("empty vector id must fail");
+    assert_eq!(err_empty.code, ErrCode::ErrIo);
+    assert!(
+        err_empty.detail.contains("missing non-empty id"),
+        "unexpected detail: {}",
+        err_empty.detail
+    );
+
+    // 3) Duplicate vector id across golden ∪ promoted -> rejected by both public_vectors paths
+    let golden_first = pilot::load_vectors(&pilot::pilot_dir(&root, p).join("golden.jsonl"))
+        .expect("load real golden")
+        .into_iter()
+        .next()
+        .expect("at least one golden vector");
+    let promoted = state.join(p.name()).join("promoted.jsonl");
+    fs::write(
+        &promoted,
+        format!(
+            "{{\"id\":\"{}\",\"in_utf8\":\"100\",\"ret\":0,\"out_hex\":\"\"}}\n",
+            golden_first.id
+        ),
+    )
+    .unwrap();
+    let err_pub = oracle::public_vectors(&ctx, p)
+        .expect_err("golden ∪ promoted duplicate id must fail in public_vectors");
+    assert_eq!(err_pub.code, ErrCode::ErrIo);
+    assert!(err_pub.detail.contains("duplicate vector id"));
+
+    let err_pub_key = oracle::public_vectors_for_key(&ctx, &key, None)
+        .expect_err("golden ∪ promoted duplicate id must fail in public_vectors_for_key");
+    assert_eq!(err_pub_key.code, ErrCode::ErrIo);
+    assert!(err_pub_key.detail.contains("duplicate vector id"));
+}
+
+#[test]
+fn w4b_u13_incident_recovery_verifies_manifest_and_pack_digests() {
+    use specbank::custom::PilotKey;
+
+    let tmp = TempDir::new("w4b-u13-manifest-pin");
+    let root = repo_root();
+    let state = tmp.path().join("state");
+    let ctx = Ctx::open(&root, Some(&state)).expect("Ctx::open");
+    let p = PilotId::RuPriceNormalizer;
+    let key = PilotKey::Builtin(p);
+    let _bank = Bank::init(&ctx, p, false, 0x4B13).expect("init faulty");
+
+    let pack_dir = doctor::stage(&ctx, p, None).expect("stage");
+    let inc: Incident =
+        serde_json::from_slice(&fs::read(pack_dir.join("incident.json")).unwrap()).unwrap();
+    let ptr_path = state.join(p.name()).join("active_incident.json");
+    fs::remove_file(&ptr_path).expect("remove active_incident.json");
+
+    // 0) Clean staged dir recovers cleanly from ledger manifest_sha= pin.
+    let clean = doctor::recover_active_incident_from_ledger(&ctx, &key, &inc.binding)
+        .expect("clean recovery must succeed");
+    assert!(clean.is_some());
+
+    // 1) Corrupt pack-1.txt while keeping incident.json untouched -> ErrTampered!
+    let pack1_path = pack_dir.join("pack-1.txt");
+    let orig_pack1 = fs::read(&pack1_path).unwrap();
+    fs::write(&pack1_path, b"corrupted pack bytes\n").unwrap();
+    let err_corrupt = doctor::recover_active_incident_from_ledger(&ctx, &key, &inc.binding)
+        .expect_err("corrupted pack-1.txt must fail closed with ErrTampered");
+    assert_eq!(err_corrupt.code, ErrCode::ErrTampered);
+    fs::write(&pack1_path, &orig_pack1).unwrap();
+
+    // 2) Unexpected stray file inside staged incident dir -> ErrTampered!
+    let stray = pack_dir.join("stray.txt");
+    fs::write(&stray, b"stray\n").unwrap();
+    let err_stray = doctor::recover_active_incident_from_ledger(&ctx, &key, &inc.binding)
+        .expect_err("stray file in incident dir must fail closed with ErrTampered");
+    assert_eq!(err_stray.code, ErrCode::ErrTampered);
+    fs::remove_file(&stray).unwrap();
+
+    // 3) Tampered self-consistent manifest.json + pack-1.txt (mismatches ledger manifest_sha=) -> ErrTampered!
+    let man_path = pack_dir.join("manifest.json");
+    let orig_man = fs::read(&man_path).unwrap();
+    let new_pack1 = b"self-consistent tampered pack\n";
+    fs::write(&pack1_path, new_pack1).unwrap();
+    let mut entries: Vec<specbank::schema::ManifestEntry> =
+        serde_json::from_slice(&orig_man).unwrap();
+    for ent in &mut entries {
+        if ent.rel == "pack-1.txt" {
+            ent.sha256 = abi::sha256_hex(new_pack1);
+            ent.lines = 1;
+        }
+    }
+    fs::write(&man_path, serde_json::to_vec_pretty(&entries).unwrap()).unwrap();
+    let err_man = doctor::recover_active_incident_from_ledger(&ctx, &key, &inc.binding).expect_err(
+        "rewritten manifest.json disagreeing with ledger manifest_sha= must fail ErrTampered",
+    );
+    assert_eq!(err_man.code, ErrCode::ErrTampered);
+    fs::write(&pack1_path, &orig_pack1).unwrap();
+    fs::write(&man_path, &orig_man).unwrap();
+}
+
+#[test]
+fn w4b_u08_heal_v2_fence_whitespace_and_base_gen_zero_parity() {
+    let sha = "a".repeat(64);
+    let valid_binding = format!(
+        "{{\"spec_sha256\":\"{sha}\",\"abi_h_sha256\":\"{sha}\",\"base_gen\":1,\"base_bank\":\"A\",\"base_wasm_sha256\":\"{sha}\",\"base_source_sha256\":\"{sha}\",\"attempt\":1,\"max_attempts\":3}}"
+    );
+    let zero_gen_binding = format!(
+        "{{\"spec_sha256\":\"{sha}\",\"abi_h_sha256\":\"{sha}\",\"base_gen\":0,\"base_bank\":\"A\",\"base_wasm_sha256\":\"{sha}\",\"base_source_sha256\":\"{sha}\",\"attempt\":1,\"max_attempts\":3}}"
+    );
+    let bad_vectors = [
+        (
+            "indented-fence",
+            format!(
+                "  ```json\n{{\"binding\":{valid_binding},\"root_cause\":[\"slot.c:1\"]}}\n```\n```c\n/* SPECBANK_CANDIDATE_BEGIN */\nint x;\n/* SPECBANK_CANDIDATE_END */\n```\n<!-- END_OF_REPORT -->\n"
+            ),
+        ),
+        (
+            "trailing-space-opener",
+            format!(
+                "```json \n{{\"binding\":{valid_binding},\"root_cause\":[\"slot.c:1\"]}}\n```\n```c\n/* SPECBANK_CANDIDATE_BEGIN */\nint x;\n/* SPECBANK_CANDIDATE_END */\n```\n<!-- END_OF_REPORT -->\n"
+            ),
+        ),
+        (
+            "padded-closer",
+            format!(
+                "```json\n{{\"binding\":{valid_binding},\"root_cause\":[\"slot.c:1\"]}}\n``` \n```c\n/* SPECBANK_CANDIDATE_BEGIN */\nint x;\n/* SPECBANK_CANDIDATE_END */\n```\n<!-- END_OF_REPORT -->\n"
+            ),
+        ),
+        (
+            "base-gen-zero",
+            format!(
+                "```json\n{{\"binding\":{zero_gen_binding},\"root_cause\":[\"slot.c:1\"]}}\n```\n```c\n/* SPECBANK_CANDIDATE_BEGIN */\nint x;\n/* SPECBANK_CANDIDATE_END */\n```\n<!-- END_OF_REPORT -->\n"
+            ),
+        ),
+    ];
+    for (label, raw) in bad_vectors {
+        let err = doctor::parse_reply_full(&raw)
+            .expect_err(&format!("U-08 parity: {label} must fail closed"));
+        assert_eq!(err.code, ErrCode::ErrDotReplyMalformed, "{label}: {err:?}");
+    }
 }

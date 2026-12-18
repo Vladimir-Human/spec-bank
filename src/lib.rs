@@ -3,10 +3,15 @@
 // Purpose: declare every SpecBank library module; no logic lives here.
 // END_MODULE_CONTRACT
 // START_MODULE_MAP
+// build_info (compile-time provenance from build.rs)
 // error abi exec audit compiler | fsx ledger bank witness
 // schema oracle doctor | pilot reference laws
 // bench custom diff inbox runtime serve ui
 // END_MODULE_MAP
+
+pub mod build_info {
+    include!(concat!(env!("OUT_DIR"), "/built_provenance.rs"));
+}
 
 pub mod abi;
 pub mod audit;

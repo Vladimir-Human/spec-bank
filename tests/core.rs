@@ -632,12 +632,13 @@ fn r_fuel_epoch_wall_cap_interrupts() {
             *s = t0.elapsed().as_millis().max(1);
         }
         samples.sort();
-        let med_ms = samples[1];
-        let half_iters = ((iters as u128) * (budget_ms * 55 / 100) / med_ms) as i64;
+        let min_ms = samples[0];
+        let calib_half_ms = (budget_ms * 50 / 100).max(1);
+        let half_iters = ((iters as u128) * calib_half_ms / min_ms) as i64;
         let reset_loop = format!(
             "(func (export \"slot_reset\") (local i64) (local.set 0 (i64.const {half_iters})) (block (loop (br_if 1 (i64.eqz (local.get 0))) (local.set 0 (i64.sub (local.get 0) (i64.const 1))) (br 0))))"
         );
-        // Green control: slot_reset alone (~55% of measured 200-tick wall budget) passes.
+        // Green control: slot_reset alone (~50% of measured 200-tick wall budget) passes.
         let reset_only_wat = wat::parse_str(
             GOOD_WAT
                 .replace("(func (export \"slot_reset\"))", &reset_loop)
@@ -657,12 +658,14 @@ fn r_fuel_epoch_wall_cap_interrupts() {
                 )
                 .0,
             Outcome::Ok(vec![]),
-            "single ~55%-budget reset must pass under shared 200-tick deadline"
+            "single ~50%-budget reset must pass under shared 200-tick deadline"
         );
         let actual_reset_ms = tr.elapsed().as_millis().max(1);
-        // Always scale eval_iters from observed actual_reset_ms to ~85% of budget_ms (still < 100% alone,
-        // while combined reset + eval is ~140% of budget_ms with generous margin against CPU jitter).
-        let eval_iters = ((half_iters as u128) * (budget_ms * 85 / 100) / actual_reset_ms) as i64;
+        // Scale eval_iters to ~88% of budget_ms using the faster of calibration vs observed reset
+        // speed so transient parallel-test CPU contention during reset_only never shrinks eval_iters
+        // below the shared 200-tick wall deadline while keeping eval alone < 100% of budget_ms.
+        let eff_reset_ms = actual_reset_ms.min(calib_half_ms);
+        let eval_iters = ((half_iters as u128) * (budget_ms * 88 / 100) / eff_reset_ms) as i64;
         let eval_loop = format!(
             "(local i64) (local.set 1 (i64.const {eval_iters})) (block (loop (br_if 1 (i64.eqz (local.get 1))) (local.set 1 (i64.sub (local.get 1) (i64.const 1))) (br 0))) (i32.const 0)"
         );

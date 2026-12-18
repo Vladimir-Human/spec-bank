@@ -160,6 +160,7 @@ export function normativeCodeFiles(root = ROOT) {
   for (const single of [
     'Cargo.toml',
     'Cargo.lock',
+    'build.rs',
     'verify.mjs',
     '.grace/context/requirements.xml',
     '.grace/graph/index.xml',
@@ -218,7 +219,8 @@ export function computeCodeHash(root = ROOT) {
     h.update(`${rel}\n`, 'utf8');
     h.update(norm);
   }
-  return { codeHash: h.digest('hex').slice(0, 16), fileCount: files.length };
+  const fullSha256 = h.digest('hex');
+  return { codeHash: fullSha256.slice(0, 16), fullSha256, fileCount: files.length };
 }
 // END_BLOCK_FILE_IO_AND_HASH
 
@@ -1076,7 +1078,31 @@ function runScriptSuite(file, cmd, scriptArgs, passLineRe, sentinelRe) {
   };
 }
 
-export function canPublishEvidence(evidenceObj, { hashBefore, hashLocked, midRunEdit, wantQuick, isPartial = false }) {
+export function canPublishEvidence(
+  evidenceObj,
+  {
+    hashBefore,
+    hashLocked,
+    midRunEdit,
+    wantQuick,
+    isPartial = false,
+    fullHashBefore = null,
+    fullHashLocked = null,
+    binarySha256 = null,
+  },
+) {
+  const buildPinOk = (fullHashBefore === null || (
+    typeof fullHashBefore === 'string'
+    && fullHashBefore.length === 64
+    && fullHashBefore === fullHashLocked
+    && evidenceObj?.source_tree_present === true
+    && evidenceObj?.built_source_sha256 === fullHashBefore
+    && evidenceObj?.disk_source_sha256 === fullHashBefore
+  )) && (binarySha256 === null || (
+    typeof binarySha256 === 'string'
+    && binarySha256.length === 64
+    && evidenceObj?.binary_sha256 === binarySha256
+  ));
   return Boolean(
     !wantQuick
     && !isPartial
@@ -1084,6 +1110,7 @@ export function canPublishEvidence(evidenceObj, { hashBefore, hashLocked, midRun
     && typeof hashBefore === 'string'
     && hashBefore.length === 16
     && hashBefore === hashLocked
+    && buildPinOk
     && evidenceObj
     && typeof evidenceObj === 'object'
     && !Array.isArray(evidenceObj)
@@ -1719,7 +1746,7 @@ function main() {
 
   const startedAt = new Date().toISOString();
   const notes = [];
-  const { codeHash: hashBefore, fileCount } = computeCodeHash(ROOT);
+  const { codeHash: hashBefore, fullSha256: fullHashBefore, fileCount } = computeCodeHash(ROOT);
 
   // 1. Static web/ zero-innerHTML check
   const webCheck = checkWebNoInnerHtml();
@@ -1796,6 +1823,9 @@ function main() {
   // 5. specbank verify --json on fresh temp state dir + V8 parity
   const binName = process.platform === 'win32' ? 'specbank.exe' : 'specbank';
   const specbankBin = join(TARGET_DIR, 'release', binName);
+  const binarySha256 = (cargoBuildOk && existsSync(specbankBin))
+    ? createHash('sha256').update(readFileSync(specbankBin)).digest('hex')
+    : null;
   const tempStateDir = mkdtempSync(join(tmpdir(), 'specbank-verify-'));
   let evidenceObj = null;
   let specbankVerifyOk = false;
@@ -1823,10 +1853,29 @@ function main() {
         if (evidenceObj.code_hash !== hashBefore) {
           notes.push(`code_hash mismatch between verify.mjs (${hashBefore}) and specbank verify (${evidenceObj.code_hash})`);
         }
+        if (evidenceObj.source_tree_present !== true) {
+          notes.push(`source_tree_present must be true in repo checkout (got ${String(evidenceObj.source_tree_present)})`);
+        }
+        if (evidenceObj.built_source_sha256 !== fullHashBefore) {
+          notes.push(`built_source_sha256 mismatch: verify.mjs disk=${fullHashBefore}, specbank built=${evidenceObj.built_source_sha256 ?? 'missing'}`);
+        }
+        if (evidenceObj.disk_source_sha256 !== fullHashBefore) {
+          notes.push(`disk_source_sha256 mismatch: verify.mjs disk=${fullHashBefore}, specbank disk=${evidenceObj.disk_source_sha256 ?? 'missing'}`);
+        }
+        if (!binarySha256 || evidenceObj.binary_sha256 !== binarySha256) {
+          notes.push(`binary_sha256 mismatch: target/release/${binName}=${binarySha256 ?? 'missing'}, specbank=${evidenceObj.binary_sha256 ?? 'missing'}`);
+        }
       } else if (parsedJson) {
         notes.push(`specbank verify --json returned non-evidence JSON (exit=${sbRes.status}, error_code=${parsedJson.error_code ?? 'none'}): ${sanitizeVerdictDetail(parsedJson.detail ?? '')}`);
       }
-      specbankVerifyOk = sbRes.status === 0 && evidenceObj?.verdict === 'PASS' && evidenceObj?.code_hash === hashBefore;
+      specbankVerifyOk = sbRes.status === 0
+        && evidenceObj?.verdict === 'PASS'
+        && evidenceObj?.code_hash === hashBefore
+        && evidenceObj?.source_tree_present === true
+        && evidenceObj?.built_source_sha256 === fullHashBefore
+        && evidenceObj?.disk_source_sha256 === fullHashBefore
+        && Boolean(binarySha256)
+        && evidenceObj?.binary_sha256 === binarySha256;
       if (!specbankVerifyOk) {
         notes.push(`specbank verify --json failed (exit=${sbRes.status}, verdict=${evidenceObj?.verdict ?? 'null'})`);
       }
@@ -1914,8 +1963,8 @@ function main() {
   }
 
   // 9. Mid-run edit check
-  const { codeHash: hashAfter } = computeCodeHash(ROOT);
-  const midRunEdit = hashBefore !== hashAfter;
+  const { codeHash: hashAfter, fullSha256: fullHashAfter } = computeCodeHash(ROOT);
+  const midRunEdit = hashBefore !== hashAfter || fullHashBefore !== fullHashAfter;
   if (midRunEdit) {
     notes.push(`mid-run code edit detected: before=${hashBefore} after=${hashAfter}`);
   }
@@ -1940,9 +1989,9 @@ function main() {
   // 10-14. Serialize all evidence reads, runtime.log / history.jsonl appends, and publication under inter-process lock
   const record = withEvidenceLockSync(() => {
     // Re-check code_hash AFTER acquiring lock so edits made during lock contention fail closed.
-    const { codeHash: hashLocked } = computeCodeHash(ROOT);
-    const midRunEditLocked = midRunEdit || hashBefore !== hashLocked;
-    if (!midRunEdit && hashBefore !== hashLocked) {
+    const { codeHash: hashLocked, fullSha256: fullHashLocked } = computeCodeHash(ROOT);
+    const midRunEditLocked = midRunEdit || hashBefore !== hashLocked || fullHashBefore !== fullHashLocked;
+    if (!midRunEdit && (hashBefore !== hashLocked || fullHashBefore !== fullHashLocked)) {
       notes.push(`mid-run code edit detected while waiting for evidence lock: before=${hashBefore} locked=${hashLocked}`);
     }
 
@@ -2068,7 +2117,16 @@ function main() {
     const isPartial = isPartialRun;
 
     // 13. Write .grace/evidence/evidence.json (and canonical UI screenshots) ONLY for schema-valid, hash-matched, unedited full runs
-    if (canPublishEvidence(evidenceObj, { hashBefore, hashLocked, midRunEdit: midRunEditLocked, wantQuick, isPartial })) {
+    if (canPublishEvidence(evidenceObj, {
+      hashBefore,
+      hashLocked,
+      fullHashBefore,
+      fullHashLocked,
+      binarySha256,
+      midRunEdit: midRunEditLocked,
+      wantQuick,
+      isPartial,
+    })) {
       if (uiResult?.pass && stagedUiPngs.size > 0) {
         const uiScreensDir = join(EVIDENCE_DIR, 'ui');
         mkdirSync(uiScreensDir, { recursive: true });
@@ -2090,6 +2148,9 @@ function main() {
       schema: 'specbank.grace.latest.v1',
       at: startedAt,
       codeHash: hashLocked,
+      fullSourceSha256: fullHashLocked,
+      builtSourceSha256: evidenceObj?.built_source_sha256 ?? null,
+      binarySha256,
       codeFiles: fileCount,
       ok: finalOk,
       ...(isPartial ? { partial: true } : {}),

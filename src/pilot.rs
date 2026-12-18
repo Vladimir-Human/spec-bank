@@ -179,6 +179,7 @@ pub fn load_vectors(path: &Path) -> SbResult<Vec<Vector>> {
         )
     })?;
     let mut out = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
     for (idx, line) in content.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -190,6 +191,27 @@ pub fn load_vectors(path: &Path) -> SbResult<Vec<Vector>> {
                 format!("vector JSON parse error {}:{} {e}", path.display(), idx + 1),
             )
         })?;
+        if rec.id.trim().is_empty() {
+            return Err(SbError::new(
+                ErrCode::ErrIo,
+                format!(
+                    "vector missing non-empty id at {}:{}",
+                    path.display(),
+                    idx + 1
+                ),
+            ));
+        }
+        if !seen_ids.insert(rec.id.clone()) {
+            return Err(SbError::new(
+                ErrCode::ErrIo,
+                format!(
+                    "duplicate vector id {:?} in {} at line {}",
+                    rec.id,
+                    path.display(),
+                    idx + 1
+                ),
+            ));
+        }
         let input = match (rec.in_hex, rec.in_utf8) {
             (Some(h), None) => hex_decode(&h)?,
             (None, Some(u)) => u.into_bytes(),
@@ -382,6 +404,7 @@ fn read_hidden_records(path: &Path) -> SbResult<Vec<(RawHiddenLine, Vec<u8>)>> {
         )
     })?;
     let mut out = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
     let mut total_expanded: usize = 0;
     for (idx, line) in content.lines().enumerate() {
         let trimmed = line.trim();
@@ -394,6 +417,27 @@ fn read_hidden_records(path: &Path) -> SbResult<Vec<(RawHiddenLine, Vec<u8>)>> {
                 format!("hidden JSON parse error {}:{} {e}", path.display(), idx + 1),
             )
         })?;
+        if rec.id.trim().is_empty() {
+            return Err(SbError::new(
+                ErrCode::ErrIo,
+                format!(
+                    "hidden vector missing non-empty id at {}:{}",
+                    path.display(),
+                    idx + 1
+                ),
+            ));
+        }
+        if !seen_ids.insert(rec.id.clone()) {
+            return Err(SbError::new(
+                ErrCode::ErrIo,
+                format!(
+                    "duplicate hidden vector id {:?} in {} at line {}",
+                    rec.id,
+                    path.display(),
+                    idx + 1
+                ),
+            ));
+        }
         let input = decode_hidden_line_input(&rec)?;
         total_expanded = total_expanded.saturating_add(input.len());
         if total_expanded > MAX_HIDDEN_EXPANDED_BYTES {

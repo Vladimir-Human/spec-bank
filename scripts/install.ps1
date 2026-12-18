@@ -1,7 +1,7 @@
 # SpecBank Windows x64 release installer -- fail-closed SHA-256, inventory, ownership & rollback verified.
 #
 # Usage:
-#   .\scripts\install.ps1 [-Version v0.2.0] [-Prefix "$env:LOCALAPPDATA\specbank"] [-AddToUserPath]
+#   .\scripts\install.ps1 [-Version v0.2.1] [-Prefix "$env:LOCALAPPDATA\specbank"] [-AddToUserPath]
 #
 # Security guarantees:
 #   - Requires zero Administrator privileges (installs into a dedicated user-owned prefix).
@@ -130,7 +130,7 @@ Usage:
   install.ps1 [OPTIONS]
 
 Options:
-  -Version <tag>    Release tag to install (e.g. v0.2.0). Defaults to latest GitHub release.
+  -Version <tag>    Release tag to install (e.g. v0.2.1). Defaults to latest GitHub release.
   -Prefix <dir>     Dedicated installation directory (default: %LOCALAPPDATA%\specbank).
   -AddToUserPath    Opt-in: append <Prefix>\bin to the current user's PATH environment variable.
                     (Alias: -AddToPath)
@@ -253,7 +253,7 @@ function Resolve-NormalizedTag {
         $candidate = 'v' + $candidate
     }
     if ($candidate -cnotmatch $script:StrictTagRegex) {
-        Fail "invalid release tag '$candidate' (expected strict SemVer tag vMAJOR.MINOR.PATCH[-PRERELEASE], e.g. v0.2.0; no leading zeroes or +build)."
+        Fail "invalid release tag '$candidate' (expected strict SemVer tag vMAJOR.MINOR.PATCH[-PRERELEASE], e.g. v0.2.1; no leading zeroes or +build)."
     }
     return $candidate
 }
@@ -268,7 +268,7 @@ function Resolve-LatestTag {
     $req.AllowAutoRedirect = $false
     $req.Timeout = [int][Math]::Min(15000L, $budgetMs)
     $req.ReadWriteTimeout = [int]$budgetMs
-    $req.UserAgent = 'specbank-installer/0.2.0'
+    $req.UserAgent = 'specbank-installer/0.2.1'
 
     $resp = $null
     try {
@@ -297,7 +297,7 @@ function Resolve-LatestTag {
         }
         $statusCode = [int]$resp.StatusCode
         if ($statusCode -lt 300 -or $statusCode -ge 400) {
-            Fail "unexpected HTTP $statusCode while resolving $(Format-SanitizedUrl $latestUrl) (pass -Version v0.2.0 explicitly)."
+            Fail "unexpected HTTP $statusCode while resolving $(Format-SanitizedUrl $latestUrl) (pass -Version v0.2.1 explicitly)."
         }
         $location = $resp.Headers['Location']
         if ([string]::IsNullOrWhiteSpace($location)) {
@@ -1038,7 +1038,7 @@ function Invoke-HttpsDownload {
         $req.AllowAutoRedirect = $false
         $req.Timeout = [int][Math]::Min(30000L, $remainingMs)
         $req.ReadWriteTimeout = [int][Math]::Min(300000L, $remainingMs)
-        $req.UserAgent = 'specbank-installer/0.2.0'
+        $req.UserAgent = 'specbank-installer/0.2.1'
 
         $resp = $null
         try {

@@ -19,11 +19,11 @@
 //   doctor-status, pilots-dir, allow-external-oracle, code_hash.
 // END_MODULE_CONTRACT
 // START_MODULE_MAP
-// GlobalOpts, Command: Parsed CLI arguments and subcommand AST (v1 + v2).
+// GlobalOpts, Command: Parsed CLI arguments and subcommand AST (v1 + v2; duplicate --root rejected).
 // parse_args: Hand-written argument parser accepting global flags before or after the subcommand.
-// find_repo_root, parse_seed_hex, random_seed_u64: Workspace discovery and deterministic/random seeds.
-// compute_code_hash: Normalized-LF SHA-256 (16 hex) matching verify.mjs byte-for-byte.
-// cmd_status..cmd_verify: Subcommand handlers supporting built-in PilotId and custom PilotKey.
+// find_repo_root, is_specbank_root, parse_seed_hex, random_seed_u64: Strict exe-only root discovery (SB-P1-7) & seeds.
+// has_source_tree, compute_code_hash_full, compute_code_hash, compute_current_exe_sha256, validate_verify_scratch_state: Build provenance & scratch-state guards (A-S-06, A-S-12).
+// cmd_status..cmd_verify: Subcommand handlers supporting built-in PilotId and custom PilotKey (A-S-03 lock-pinned heal head).
 // cmd_new, cmd_ingest_dot, cmd_doctor_status: Phase 2 scaffold, Dot inbox ingest/watch, read-only status.
 // main: Top-level entry point with --json and human-readable error/output formatting.
 // END_MODULE_MAP
@@ -324,7 +324,16 @@ fn parse_args_os(args: &[std::ffi::OsString]) -> SbResult<(GlobalOpts, Command)>
             }
         };
         match s {
-            "--root" => globals.root = Some(PathBuf::from(next_val_os(args, &mut i, "--root")?)),
+            "--root" => {
+                let val = PathBuf::from(next_val_os(args, &mut i, "--root")?);
+                if globals.root.is_some() {
+                    return Err(SbError::new(
+                        ErrCode::ErrUsage,
+                        "duplicate --root option is not allowed",
+                    ));
+                }
+                globals.root = Some(val);
+            }
             "--state" => globals.state = Some(PathBuf::from(next_val_os(args, &mut i, "--state")?)),
             "--pilots-dir" => {
                 globals.pilots_dir = Some(PathBuf::from(next_val_os(args, &mut i, "--pilots-dir")?))
@@ -977,12 +986,80 @@ fn parse_args_os(args: &[std::ffi::OsString]) -> SbResult<(GlobalOpts, Command)>
     Ok((globals, parsed))
 }
 
+fn is_regular_file(p: &Path) -> bool {
+    fs::symlink_metadata(p)
+        .map(|m| m.is_file() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn cargo_toml_is_specbank(dir: &Path) -> bool {
+    let p = dir.join("Cargo.toml");
+    if !is_regular_file(&p) {
+        return false;
+    }
+    let Ok(bytes) = fsx::read_file_bounded(&p, 256 * 1024) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let mut in_package = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if in_package
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "name"
+            && v.trim() == "\"specbank\""
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strict SpecBank root signature (SB-P1-7):
+/// Requires BOTH `pilots/ru-price-normalizer/spec.json` (regular file) AND either:
+/// - Source checkout: `Cargo.toml` `[package]` with `name = "specbank"` + `include/slot_abi.h`, OR
+/// - Release install layout: `pilots/ru-price-normalizer/slot.c` (regular file).
+///
+/// Plain `Cargo.toml` + empty `pilots/` ALWAYS returns `false`.
 fn is_specbank_root(dir: &Path) -> bool {
-    dir.join("pilots")
-        .join("ru-price-normalizer")
-        .join("spec.json")
-        .is_file()
-        || (dir.join("Cargo.toml").is_file() && dir.join("pilots").is_dir())
+    let price_dir = dir.join("pilots").join("ru-price-normalizer");
+    if !is_regular_file(&price_dir.join("spec.json")) {
+        return false;
+    }
+    let is_source_checkout =
+        cargo_toml_is_specbank(dir) && is_regular_file(&dir.join("include").join("slot_abi.h"));
+    let is_release_layout = is_regular_file(&price_dir.join("slot.c"));
+    is_source_checkout || is_release_layout
+}
+
+/// Converts a canonicalized Windows `\\?\X:\...` verbatim disk path back to normal `X:\...`
+/// ONLY after all security checks passed and only when re-canonicalizing matches identically,
+/// preserving compatibility with `Ctx::open_readonly` (`validate_user_path`).
+fn normalize_local_disk_path(canon: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = canon.to_str()
+            && s.len() >= 6
+            && s.starts_with(r"\\?\")
+            && s.as_bytes()[4].is_ascii_alphabetic()
+            && s.as_bytes()[5] == b':'
+        {
+            let stripped = PathBuf::from(&s[4..]);
+            if fs::canonicalize(&stripped).ok().as_ref() == Some(&canon) {
+                return stripped;
+            }
+        }
+    }
+    canon
 }
 
 fn find_repo_root(
@@ -990,47 +1067,62 @@ fn find_repo_root(
     state_opt: Option<&Path>,
     allow_state_only: bool,
 ) -> SbResult<PathBuf> {
+    // (a) Explicit --root <dir>: validate, reject reparse points, canonicalize, and enforce strict SpecBank signature.
     if let Some(p) = explicit {
-        return Ok(p.to_path_buf());
+        fsx::validate_user_path(p)?;
+        fsx::check_no_reparse(p)?;
+        let canon = fs::canonicalize(p).map_err(|e| {
+            SbError::new(
+                ErrCode::ErrUsage,
+                format!("--root '{}' not found or inaccessible: {e}", p.display()),
+            )
+        })?;
+        fsx::check_no_reparse(&canon)?;
+        if !is_specbank_root(&canon) {
+            return Err(SbError::new(
+                ErrCode::ErrUsage,
+                format!(
+                    "--root '{}' is not a valid SpecBank root (requires pilots/ru-price-normalizer/spec.json plus specbank package or release layout)",
+                    p.display()
+                ),
+            ));
+        }
+        return Ok(normalize_local_disk_path(canon));
     }
-    if let Ok(cwd) = env::current_dir() {
-        for dir in cwd.ancestors() {
-            if is_specbank_root(dir) {
-                return Ok(dir.to_path_buf());
+
+    // (b) Canonical env::current_exe() searching bounded ancestors (.take(4)) for strict SpecBank root signature.
+    //     NEVER searches env::current_dir() (SB-P1-7: eliminates CWD hijacking by unrelated projects).
+    if let Ok(exe_raw) = env::current_exe()
+        && let Ok(exe) = fs::canonicalize(&exe_raw)
+        && let Some(exe_dir) = exe.parent()
+    {
+        for ancestor in exe_dir.ancestors().take(4) {
+            if is_specbank_root(ancestor) && fsx::check_no_reparse(ancestor).is_ok() {
+                return Ok(normalize_local_disk_path(ancestor.to_path_buf()));
             }
         }
     }
-    // Check installed/extracted Release archive layout (`bin/specbank` + `../pilots` or sibling `pilots/`).
-    if let Ok(exe) = env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        if is_specbank_root(exe_dir) {
-            return Ok(exe_dir.to_path_buf());
-        }
-        if let Some(archive_root) = exe_dir.parent()
-            && is_specbank_root(archive_root)
-        {
-            return Ok(archive_root.to_path_buf());
-        }
-    }
-    // Allow read-only commands (`status`, `doctor-status`, `serve`, `eval`) to run with `--state`
-    // alone (e.g. standalone custom pilots via `--pilots-dir`) without a repository checkout.
+
+    // (c) Read-only `--state-only` fallback (`status`, `doctor-status`, `serve`, `eval` ONLY — never `verify` or `heal`).
     if allow_state_only && let Some(st) = state_opt {
+        fsx::validate_user_path(st)?;
+        fsx::check_no_reparse(st)?;
         if st.is_dir() {
-            return Ok(st.to_path_buf());
+            let canon = fsx::canonicalize_no_reparse(st)?;
+            return Ok(normalize_local_disk_path(canon));
         }
         if let Some(parent) = st.parent()
             && parent.is_dir()
         {
-            return Ok(parent.to_path_buf());
-        }
-        if let Ok(cwd) = env::current_dir() {
-            return Ok(cwd);
+            fsx::check_no_reparse(parent)?;
+            let canon = fsx::canonicalize_no_reparse(parent)?;
+            return Ok(normalize_local_disk_path(canon));
         }
     }
+
     Err(SbError::new(
         ErrCode::ErrUsage,
-        "could not locate SpecBank root (pilots/ directory); pass --root <dir>",
+        "could not locate SpecBank root from binary layout; pass --root <dir>",
     ))
 }
 // END_BLOCK_CLI_PARSER
@@ -1140,12 +1232,31 @@ fn normalize_lf_bytes(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Computes the exact 16-hex normalized-LF code hash shared with verify.mjs (R-EVIDENCE.code-hash-bound).
-fn compute_code_hash(root: &Path) -> SbResult<String> {
+/// Returns true whenever any source-checkout marker exists under `root` (checked with
+/// `symlink_metadata` so symlinks cannot conceal a source tree from A-S-06 verification).
+/// Installed binary-only release archives ship only `bin/`, `lib/`, `include/`, `sdk/`, `pilots/`,
+/// `fixtures/`, and legal/README docs.
+fn has_source_tree(root: &Path) -> bool {
+    [
+        "Cargo.toml",
+        "src",
+        "build.rs",
+        "Cargo.lock",
+        "verify.mjs",
+        "crates",
+        ".grace",
+    ]
+    .iter()
+    .any(|rel| fs::symlink_metadata(root.join(rel)).is_ok())
+}
+
+/// Computes the exact full 64-hex normalized-LF source SHA-256 shared with build.rs and verify.mjs (R-EVIDENCE.code-hash-bound, A-S-06).
+fn compute_code_hash_full(root: &Path) -> SbResult<String> {
     let mut rels: Vec<(String, PathBuf)> = Vec::new();
     for single in [
         "Cargo.toml",
         "Cargo.lock",
+        "build.rs",
         "verify.mjs",
         ".grace/context/requirements.xml",
         ".grace/graph/index.xml",
@@ -1206,8 +1317,137 @@ fn compute_code_hash(root: &Path) -> SbResult<String> {
         hasher.update(b"\n");
         hasher.update(&norm);
     }
-    let digest = abi::hex(&hasher.finalize());
-    Ok(digest[..16].to_string())
+    Ok(abi::hex(&hasher.finalize()))
+}
+
+fn compute_current_exe_sha256() -> SbResult<String> {
+    use std::io::Read;
+    let exe = env::current_exe().map_err(|e| {
+        SbError::new(
+            ErrCode::ErrIo,
+            format!("failed resolving current executable path: {e}"),
+        )
+    })?;
+    let canon = fs::canonicalize(&exe).map_err(|e| {
+        SbError::new(
+            ErrCode::ErrIo,
+            format!(
+                "failed canonicalizing current executable '{}': {e}",
+                exe.display()
+            ),
+        )
+    })?;
+    let mut f = fs::File::open(&canon).map_err(|e| {
+        SbError::new(
+            ErrCode::ErrIo,
+            format!(
+                "failed opening current executable '{}': {e}",
+                canon.display()
+            ),
+        )
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(abi::hex(&hasher.finalize()))
+}
+
+fn canonical_compare_string(path: &Path) -> SbResult<String> {
+    let norm = fsx::lexical_normalize(path)?;
+    let resolved = if norm.exists() {
+        normalize_local_disk_path(fsx::canonicalize_no_reparse(&norm)?)
+    } else {
+        let mut cur = norm.as_path();
+        let mut tail = Vec::new();
+        while !cur.exists() {
+            let Some(name) = cur.file_name() else {
+                break;
+            };
+            tail.push(name.to_os_string());
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            cur = parent;
+        }
+        let mut base = if cur.exists() {
+            normalize_local_disk_path(fsx::canonicalize_no_reparse(cur)?)
+        } else {
+            cur.to_path_buf()
+        };
+        for seg in tail.into_iter().rev() {
+            base.push(seg);
+        }
+        base
+    };
+    let s = resolved.to_string_lossy().replace('\\', "/");
+    let trimmed = s.trim_end_matches('/').to_string();
+    #[cfg(windows)]
+    {
+        Ok(trimmed.to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(trimmed)
+    }
+}
+
+/// A-S-12: `specbank verify` must operate ONLY on an isolated scratch state dir.
+/// Rejects `<root>/state` (or overlapping paths) and any existing non-empty directory
+/// BEFORE opening or writing anything, so live working banks are never mutated.
+fn validate_verify_scratch_state(root: &Path, explicit_state: &Path) -> SbResult<()> {
+    fsx::validate_user_path(explicit_state)?;
+    fsx::check_no_reparse(explicit_state)?;
+    let state_cmp = canonical_compare_string(explicit_state)?;
+    let live_cmp = canonical_compare_string(&root.join("state"))?;
+    let overlaps = state_cmp == live_cmp
+        || state_cmp.starts_with(&format!("{live_cmp}/"))
+        || live_cmp.starts_with(&format!("{state_cmp}/"));
+    if overlaps {
+        return Err(SbError::new(
+            ErrCode::ErrUsage,
+            format!(
+                "verify refuses to use or overlap live repository state directory '{}'; pass a fresh empty scratch --state directory or omit --state",
+                root.join("state").display()
+            ),
+        ));
+    }
+    match fs::symlink_metadata(explicit_state) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(SbError::from(e)),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(SbError::new(
+                    ErrCode::ErrReparsePoint,
+                    format!("verify --state '{}' is a symlink", explicit_state.display()),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(SbError::new(
+                    ErrCode::ErrUsage,
+                    format!(
+                        "verify --state '{}' exists and is not a directory",
+                        explicit_state.display()
+                    ),
+                ));
+            }
+            if fs::read_dir(explicit_state)?.next().is_some() {
+                return Err(SbError::new(
+                    ErrCode::ErrUsage,
+                    format!(
+                        "verify requires a non-existent or empty scratch --state directory; refusing to mutate non-empty '{}'",
+                        explicit_state.display()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+    }
 }
 
 fn probe_cmd_version(bin: &str, args: &[&str]) -> String {
@@ -1997,7 +2237,7 @@ fn cmd_heal(
     if let Some(ip) = incident_path {
         fsx::check_no_reparse(ip)?;
     }
-    let receipt = if let Some(dot_path) = from_dot {
+    let (receipt, committed_head) = if let Some(dot_path) = from_dot {
         let reply_bytes = fsx::read_file_bounded(dot_path, 1 << 20)?;
         let reply = String::from_utf8(reply_bytes).map_err(|_| {
             SbError::new(
@@ -2015,12 +2255,12 @@ fn cmd_heal(
                 ));
             }
         }
-        doctor::heal_from_dot_for_key(ctx, &key, pilots_dir, &reply, seed, policy)?
+        doctor::heal_from_dot_for_key_with_head(ctx, &key, pilots_dir, &reply, seed, policy)?
     } else {
         let sp = src_path.expect("validated by parse_args");
         let src = fsx::read_file_bounded(sp, 65_536)?;
         let binding = doctor::binding_for_src_for_key(ctx, &key, pilots_dir, incident_path)?;
-        doctor::heal_for_key(
+        doctor::heal_for_key_with_head(
             ctx,
             &key,
             pilots_dir,
@@ -2031,19 +2271,24 @@ fn cmd_heal(
     };
 
     if receipt.verdict == Verdict::Accepted {
-        let bank = BankCore::load(ctx, &key, pilots_dir)?;
-        let h = bank.head();
+        // A-S-03: use the committed KeyHead captured under the pilot lock during promotion/G4
+        // instead of performing an unlocked post-promote reload.
+        let active_sha = committed_head
+            .banks
+            .get(committed_head.active)
+            .map(|b| b.wasm_sha256.as_str())
+            .unwrap_or(&receipt.bank_active_sha256);
         let text = format!(
             "heal ACCEPTED ({}) -> gen={} active={} status={:?} sha={}",
             key.name(),
-            h.r#gen,
-            h.active.as_str(),
-            h.status,
-            bank.active().sha256()
+            committed_head.r#gen,
+            committed_head.active.as_str(),
+            committed_head.status,
+            active_sha
         );
         return Ok(CmdOutput {
             exit_code: 0,
-            json: json!({"ok": true, "pilot": key.name(), "receipt": receipt, "head": h}),
+            json: json!({"ok": true, "pilot": key.name(), "receipt": receipt, "head": committed_head}),
             text,
         });
     }
@@ -2595,8 +2840,35 @@ fn cmd_verify(
     quick: bool,
     seed: u64,
 ) -> SbResult<CmdOutput> {
+    // A-S-12: Validate scratch state BEFORE opening/writing anything.
+    if let Some(st) = explicit_state {
+        validate_verify_scratch_state(root, st)?;
+    }
+
+    // A-S-06: Strictly verify compiled binary provenance matches live normative source tree
+    // BEFORE checks whenever a source tree is present. Installed binary-only release bundles
+    // (no Cargo.toml/src/build.rs/Cargo.lock/verify.mjs/crates/.grace) still hash their on-disk
+    // bundled assets and emit explicit `source_tree_present: false` without faking a match or
+    // writing `.grace/evidence/evidence.json`.
+    let source_tree_present = has_source_tree(root);
+    let built_source_sha256 = specbank::build_info::BUILT_SOURCE_SHA256.to_string();
+    let disk_source_sha256 = compute_code_hash_full(root)?;
+    let code_hash = disk_source_sha256[..16].to_string();
+    let binary_sha256 = compute_current_exe_sha256()?;
+    if source_tree_present && built_source_sha256 != disk_source_sha256 {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "BUILD_SOURCE_MISMATCH: running binary was built from source {built_source_sha256} (profile={}, target={}, rustc={}) but target root '{}' has on-disk source {disk_source_sha256}; rebuild specbank before verifying",
+                specbank::build_info::BUILT_PROFILE,
+                specbank::build_info::BUILT_TARGET,
+                specbank::build_info::BUILT_RUSTC_VERSION,
+                root.display()
+            ),
+        ));
+    }
+
     let tc = compiler::locate()?;
-    let code_hash = compute_code_hash(root)?;
 
     let owned_tmp = if explicit_state.is_none() {
         Some(make_temp_state_dir("specbank-verify-cli")?)
@@ -2829,6 +3101,10 @@ fn cmd_verify(
             schema: EVIDENCE_SCHEMA.to_string(),
             ts: now_utc(),
             code_hash: code_hash.clone(),
+            source_tree_present,
+            built_source_sha256: built_source_sha256.clone(),
+            disk_source_sha256: disk_source_sha256.clone(),
+            binary_sha256: binary_sha256.clone(),
             toolchain: EvidenceToolchain {
                 clang: tc.version.clone(),
                 rustc: probe_cmd_version("rustc", &["--version"]),
@@ -2853,18 +3129,48 @@ fn cmd_verify(
     }
 
     let ev = result?;
-    // S4-12: Recompute normalized-LF code_hash before publishing PASS or writing evidence.json.
-    let code_hash_after = compute_code_hash(root)?;
-    if code_hash_after != code_hash {
+    // S4-12 + A-S-06: Recompute full normalized-LF source SHA-256 and executable SHA-256 AFTER checks
+    // before publishing PASS or writing evidence.json.
+    let source_tree_after = has_source_tree(root);
+    if source_tree_after != source_tree_present {
         return Err(SbError::new(
             ErrCode::ErrTampered,
             format!(
-                "mid-run code edit detected during verify: before={code_hash} after={code_hash_after}"
+                "BUILD_SOURCE_MISMATCH: source tree presence changed mid-verify (before={source_tree_present} after={source_tree_after})"
+            ),
+        ));
+    }
+    let disk_after_full = compute_code_hash_full(root)?;
+    let code_hash_after = &disk_after_full[..16];
+    if disk_after_full != disk_source_sha256 {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "mid-run code edit detected during verify: before={code_hash} after={code_hash_after} (before_sha256={disk_source_sha256} after_sha256={disk_after_full})"
+            ),
+        ));
+    }
+    if source_tree_present && disk_after_full != built_source_sha256 {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "BUILD_SOURCE_MISMATCH: post-verify source {disk_after_full} != built {built_source_sha256}"
+            ),
+        ));
+    }
+    let binary_sha_after = compute_current_exe_sha256()?;
+    if binary_sha_after != binary_sha256 {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "BUILD_SOURCE_MISMATCH: running executable changed mid-verify (before={binary_sha256} after={binary_sha_after})"
             ),
         ));
     }
 
-    let skip_write = quick || env::var("SPECBANK_NO_WRITE_EVIDENCE").as_deref() == Ok("1");
+    let skip_write = quick
+        || !source_tree_present
+        || env::var("SPECBANK_NO_WRITE_EVIDENCE").as_deref() == Ok("1");
     if !skip_write {
         let ev_path = root.join(".grace").join("evidence").join("evidence.json");
         let pretty = serde_json::to_string_pretty(&ev)

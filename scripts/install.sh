@@ -3,7 +3,7 @@
 # Requires Bash >= 4.4, GNU find, GNU tar, timeout, and flock (standard on Linux x86_64).
 #
 # Usage:
-#   ./scripts/install.sh [--version v0.2.0] [--prefix ~/.local/specbank]
+#   ./scripts/install.sh [--version v0.2.1] [--prefix ~/.local/specbank]
 #
 # Security guarantees:
 #   - Requires zero root/sudo privileges (installs into a dedicated user-owned prefix).
@@ -136,7 +136,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version <tag>   Release tag to install (e.g. v0.2.0). Defaults to latest GitHub release.
+  --version <tag>   Release tag to install (e.g. v0.2.1). Defaults to latest GitHub release.
   --prefix <dir>    Dedicated installation directory (default: ~/.local/specbank).
   -h, --help        Show this help message and exit.
 
@@ -391,7 +391,7 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --version)
-                [[ $# -ge 2 ]] || die "--version requires a value (e.g. v0.2.0)"
+                [[ $# -ge 2 ]] || die "--version requires a value (e.g. v0.2.1)"
                 VERSION_EXPLICIT=1
                 VERSION="$2"
                 if [[ -z "${VERSION}" || "${VERSION}" =~ ^[[:space:]]*$ ]]; then
@@ -486,7 +486,7 @@ validate_and_normalize_tag() {
         raw="v${raw}"
     fi
     if [[ ! "${raw}" =~ ${STRICT_TAG_REGEX} ]]; then
-        die "invalid release tag '${raw}' (expected strict SemVer tag vMAJOR.MINOR.PATCH[-PRERELEASE], e.g. v0.2.0; no leading zeroes or +build)"
+        die "invalid release tag '${raw}' (expected strict SemVer tag vMAJOR.MINOR.PATCH[-PRERELEASE], e.g. v0.2.1; no leading zeroes or +build)"
     fi
     printf '%s' "${raw}"
 }

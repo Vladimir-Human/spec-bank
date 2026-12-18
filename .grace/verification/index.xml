@@ -54,6 +54,12 @@
     <test file="tests/gates.rs" title="w6r2_premature_stage_leaves_no_dir_and_subsequent_init_succeeds" requirements="R-SEC-FS.try-lock, R-SEC-ROLES.owner-only-promotes" />
     <test file="tests/gates.rs" title="w6r2_custom_mutant_matrix_propagates_malformed_golden_and_credits_genuine_kill" requirements="R-DIFF.mutants-killed, R-CUSTOM.oracle-opt-in-contained" />
     <test file="tests/gates.rs" title="w6r2_witness_zero_coverage_fails_closed_while_hidden_only_succeeds" requirements="R-WITNESS.promote-one" />
+    <test file="tests/gates.rs" title="council_as01_active_incident_pointer_recovery_without_minting_new_id" requirements="R-SEC-ROLES.owner-only-promotes, R-INBOX.readonly-status" />
+    <test file="tests/gates.rs" title="council_as02_g4_post_swap_recovery_required_refuses_silent_retry" requirements="R-CANARY.auto-rollback, R-FAILCLOSED.exit3" />
+    <test file="tests/gates.rs" title="council_as04_retry_from_bounded_and_parsed_before_lock_and_digest_checked_under_lock" requirements="R-SEC-ROLES.owner-only-promotes, R-SEC-FS.try-lock" />
+    <test file="tests/gates.rs" title="council_as05_duplicate_and_empty_vector_ids_rejected_on_ingest" requirements="R-GOLDEN.exact" />
+    <test file="tests/gates.rs" title="w4b_u13_incident_recovery_verifies_manifest_and_pack_digests" requirements="R-SEC-ROLES.owner-only-promotes, R-INBOX.readonly-status" />
+    <test file="tests/gates.rs" title="w4b_u08_heal_v2_fence_whitespace_and_base_gen_zero_parity" requirements="R-SEC-ROLES.doctor-one-file" />
   </entry>
 
   <entry id="V-M-PILOT" module="M-PILOT,M-REFERENCE,M-LAWS,M-PILOTS-DATA" file="src/pilot.rs,src/reference/mod.rs,src/laws.rs">
@@ -83,7 +89,7 @@
     <test file="tests/ui.rs" title="r_ui_v2_audit_cache_consistency_singleflight_and_fleet_recovery" requirements="R-UI-V2.diff-readonly-scrubbed, R-UI-V2.fleet-and-report" />
   </entry>
 
-  <entry id="V-M-CLI" module="M-CLI,M-VERIFY" file="src/main.rs,verify.mjs">
+  <entry id="V-M-CLI" module="M-CLI,M-VERIFY" file="src/main.rs,build.rs,verify.mjs">
     <test file="tests/cli.rs" title="cli_usage_and_unknown_pilot_exit2" coverage="CLI usage parser and exit code 2 / --help exit 0" />
     <test file="tests/cli.rs" title="cli_toolchain_missing_exit4" coverage="CLI missing clang toolchain exit code 4" />
     <test file="tests/cli.rs" title="cli_build_good_and_reject_evil" coverage="CLI build subcommand exit 0/1 with zero state writes" />
@@ -100,6 +106,11 @@
     <test file="tests/cli.rs" title="cli_v2_serve_stdio_binary_ndjson_and_usage" requirements="R-SDK.node-ipc-parity, R-SDK.read-only-runtime" />
     <test file="tests/cli.rs" title="cli_v2_ingest_dot_doctor_status_and_ui_dot_inbox" requirements="R-INBOX.idempotent-ingest, R-INBOX.readonly-status, R-INBOX.open-handle-contained, R-FAILCLOSED.exit3" />
     <test file="tests/cli.rs" title="cli_v2_code_hash_lockstep_with_verify_mjs" requirements="R-EVIDENCE.code-hash-bound" />
+    <test file="tests/cli.rs" title="cli_v2_find_repo_root_from_external_cwd" requirements="R-INBOX.readonly-status" />
+    <test file="tests/cli.rs" title="cli_sb_p1_7_no_cwd_autodiscovery_and_duplicate_root_rejected" requirements="R-INBOX.readonly-status" />
+    <test file="tests/cli.rs" title="cli_as06_as12_verify_build_provenance_and_scratch_state_guards" requirements="R-EVIDENCE.code-hash-bound, R-FAILCLOSED.exit3" />
+    <test file="tests/cli.rs" title="cli_as06_verify_installed_archive_bundle_source_tree_present_false" requirements="R-EVIDENCE.code-hash-bound, R-FAILCLOSED.exit3" />
+    <test file="tests/cli.rs" title="cli_as03_heal_returns_lock_pinned_head_matching_receipt" requirements="R-SEC-ROLES.owner-only-promotes" />
   </entry>
 
   <entry id="V-M-SDK" module="M-RUNTIME,M-FFI,M-SERVE,M-SDK-PY,M-SDK-NODE" file="src/runtime.rs,crates/specbank-ffi/src/lib.rs,src/serve.rs,sdk/python/specbank/__init__.py,sdk/node/specbank.mjs">

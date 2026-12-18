@@ -172,10 +172,11 @@ def run_security_http_probes(port: int) -> str:
 
 def build_dot_reply_md(binding: dict, c_src: str) -> str:
     block = json.dumps({"binding": binding, "root_cause": ["active_slot.c:1-5"]}, indent=2)
+    clean_c = c_src.replace("\r\n", "\n")
     return (
         "Fixed candidate ready.\n\n"
         f"```json\n{block}\n```\n\n"
-        f"```c\n/* SPECBANK_CANDIDATE_BEGIN */\n{c_src}\n/* SPECBANK_CANDIDATE_END */\n```\n\n"
+        f"```c\n/* SPECBANK_CANDIDATE_BEGIN */\n{clean_c}\n/* SPECBANK_CANDIDATE_END */\n```\n\n"
         "<!-- END_OF_REPORT -->\n"
     )
 
@@ -714,7 +715,7 @@ def main() -> int:
                 encoding="utf-8"
             )
             inbox_reply = build_dot_reply_md(hyg_binding, f"{diff_xss_line}\n{hyg_good_src}")
-            (tmp_inbox / "ru-text-hygiene.md").write_text(inbox_reply, encoding="utf-8")
+            (tmp_inbox / "ru-text-hygiene.md").write_text(inbox_reply, encoding="utf-8", newline="\n")
 
             page.locator('[data-testid="btn-inbox-refresh"]').click()
             inbox_panel = page.locator('[data-testid="dot-inbox-panel"]')

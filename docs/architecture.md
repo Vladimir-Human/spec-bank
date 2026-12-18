@@ -285,7 +285,7 @@ Global flags (`--root <dir>`, `--state <dir>`, `--pilots-dir <dir>`, `--allow-ex
 
 | Command | Purpose |
 |---|---|
-| `specbank --version` / `--help` | Print version (`specbank 0.2.0`) or usage |
+| `specbank --version` / `--help` | Print version (`specbank 0.2.1`) or usage |
 | `specbank init <pilot> [--from good\|faulty]` | Initialize Bank A for a pilot |
 | `specbank status [<pilot>]` | Read-only status of one or all pilots |
 | `specbank eval <pilot> (--utf8 <text> \| --hex <hex>) [--warm] [--allow-degraded] [--no-canary]` | Read-only single evaluation from the shell |

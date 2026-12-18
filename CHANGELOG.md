@@ -4,6 +4,30 @@ All notable changes to SpecBank are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-18
+
+Security and verification hardening patch release for `v0.2.x` adding compile-time binary-freshness provenance, canonical executable-only root discovery, strict `heal-v2` framing parity with `dot-harness v0.2.0`, ledger-verified incident recovery, and isolated scratch-state verification.
+
+### Added
+- **Compile-time build provenance (`build.rs`, `src/main.rs`, `src/schema.rs`, `verify.mjs`):**
+  - Added pure-`std` `build.rs` embedding normalized-LF `BUILT_SOURCE_SHA256`, file count, profile, target, and `rustc` version into compiled binaries with zero new dependencies (`Cargo.lock` crates unchanged).
+  - `specbank verify` records `source_tree_present`, `built_source_sha256`, `disk_source_sha256`, and `binary_sha256`, strictly enforcing `BUILT_SOURCE_SHA256 == disk_source_sha256` whenever any source-tree marker exists while allowing installed binary-only release archives to pass `verify --quick` cleanly with explicit `"source_tree_present": false` (never faking a match or writing `.grace/evidence/evidence.json`).
+- **Typed G4 recovery & lock-pinned heal head:**
+  - Added typed `G4RecoveryRequired` recovery path separating G4 post-swap failure recovery from generic verification errors.
+  - `specbank heal` returns the lock-pinned committed `KeyHead` directly matching the committed receipt (`base_gen + 1` and active WASM SHA-256).
+- **Expanded verification & GRACE coverage:** 154 automated tests across Rust workspace, Python/Node SDKs, integrations, and installed-archive checks covering 135 verified GRACE invariants.
+
+### Changed
+- **Canonical root discovery & CLI hardening (`src/main.rs`):** Removed CWD autodiscovery completely so unrelated local `Cargo.toml` + `pilots/` directories can never hijack root resolution; root discovery now resolves exclusively via canonical `env::current_exe()` ancestors or a validated, non-duplicate explicit `--root` (duplicate `--root` fails closed with exit `2` `ERR_USAGE`).
+- **Strict canonical `heal-v2` reply parser (`src/doctor.rs`, `templates/prompt-doctor.md`):** Aligned `parse_dot_reply` 1:1 with `dot-harness v0.2.0` — enforcing LF-only framing (rejecting BOM, `\r`, and NUL), exact `json` Block 1 (`binding` and `root_cause` only), mutually-exclusive Block 2 tag dispatch (`c` for `SPECBANK_CANDIDATE_BEGIN/END` candidates only; empty/`text`/`txt`/`UNSAT`/`SPEC_CONFLICT` with non-empty rationale for negative replies only), and a single `END_OF_REPORT` sentinel.
+- **Ledger-committed incident recovery (`src/doctor.rs`, `src/inbox.rs`):** Stage ledger entries now commit `manifest_sha=` plus full incident pack digests so missing `active_incident.json` recovers strictly from the verified ledger (including read-only recovery in `doctor-status`) without minting a fresh incident ID.
+- **Pre-lock `--retry-from` validation (`src/doctor.rs`):** Bounds, canonical containment under `state/<p>/receipts/`, and `receipt.v1` parsing run before acquiring the pilot `.lock`, followed by digest and binding re-verification under lock.
+- **Vector ID hygiene (`src/pilot.rs`):** Gate 1 vector loading rejects empty or duplicate vector IDs across `golden.jsonl` and `promoted.jsonl`.
+- **Isolated `specbank verify` scratch state (`src/main.rs`):** `specbank verify` refuses non-empty `--state` directories and live `<root>/state` paths with exit `2` `ERR_USAGE` before creating or mutating any files.
+
+### Fixed
+- **Docker builder stage (`Dockerfile`):** Added `build.rs` to the builder `COPY` manifest and updated the OCI image version label to `0.2.1`.
+
 ## [0.2.0] - 2026-12-17
 
 First public pre-1.0 release with cross-platform Windows x64 and Linux x64 binaries, a native C ABI, Python (`ctypes` FFI or stdio IPC) and Node.js (`SBX1` stdio IPC child process) SDKs, declarative custom pilots, hardened security primitives, and reproducible benchmarks.

@@ -1,5 +1,8 @@
 {
-  "code_hash": "e6775dd58008fca6",
+  "binary_sha256": "1f628ccb9c2d62aa2053202c24df430c7bf6d5a31f7277e3d824b3c341a13b65",
+  "built_source_sha256": "ec6219ea63567bf8c1dbbf7f30bacd7212dca4516befc7ee7f9ccf7f4d81ea3b",
+  "code_hash": "ec6219ea63567bf8",
+  "disk_source_sha256": "ec6219ea63567bf8c1dbbf7f30bacd7212dca4516befc7ee7f9ccf7f4d81ea3b",
   "negative_proofs": [
     {
       "actual": "ERR_FORBIDDEN_DIRECTIVE",
@@ -202,7 +205,7 @@
           "killed_by": "g1"
         }
       ],
-      "seed": "6ef406b3dd2bec35",
+      "seed": "76dcedec576b81b0",
       "v8_parity": true
     },
     "ru-text-hygiene": {
@@ -254,7 +257,7 @@
           "killed_by": "g1"
         }
       ],
-      "seed": "0d2b806d5c76684a",
+      "seed": "151467a5d6b5fdc5",
       "v8_parity": true
     },
     "swm-frame-codec": {
@@ -306,7 +309,7 @@
           "killed_by": "g1"
         }
       ],
-      "seed": "ab62fa26dbc0e45f",
+      "seed": "b34be15f560079da",
       "v8_parity": true
     }
   },
@@ -349,6 +352,7 @@
       "pass": true
     }
   ],
+  "source_tree_present": true,
   "tamper_test": {
     "pass": true
   },
@@ -361,7 +365,7 @@
     "validator_features": "0x800000005",
     "wasmparser": "0.263.0"
   },
-  "ts": "2026-12-17T13:26:35Z",
+  "ts": "2026-12-18T16:09:29Z",
   "ui_e2e": {
     "pass": true,
     "screens": [

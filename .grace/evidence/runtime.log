@@ -1,3 +1,27 @@
 2026-12-17T13:27:30.246Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=e6775dd58008fca6
 2026-12-17T13:27:30.246Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=e6775dd58008fca6
 2026-12-17T13:27:30.255Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=e6775dd58008fca6
+2026-12-18T10:22:04.002Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=3a529bbf4f3c4d51
+2026-12-18T10:22:04.002Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=3a529bbf4f3c4d51
+2026-12-18T10:22:04.014Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=3a529bbf4f3c4d51
+2026-12-18T14:20:24.100Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=5b07c3f695f06a8f
+2026-12-18T14:20:24.100Z [R-UI.e2e-cycle] fail: exit=1: , in wrap_api_call raise rewrite_error(error, f"{parsed_st['apiName']}: {error}") from None playwright._impl._errors.TimeoutError: Locator.wait_for: Timeout 10000ms exceeded. Call log: - waiting for locator("[data-testid=\"dot-in... code=5b07c3f695f06a8f
+2026-12-18T14:20:24.110Z [R-EVIDENCE.runtime-log] fail: verdict=FAIL pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=5b07c3f695f06a8f
+2026-12-18T14:28:53.541Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=395f5a3bff5f5d34
+2026-12-18T14:28:53.541Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=395f5a3bff5f5d34
+2026-12-18T14:28:53.550Z [R-EVIDENCE.runtime-log] fail: verdict=FAIL pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=395f5a3bff5f5d34
+2026-12-18T14:37:55.123Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=562e79e0e7605160
+2026-12-18T14:37:55.123Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=562e79e0e7605160
+2026-12-18T14:37:55.133Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=562e79e0e7605160
+2026-12-18T15:25:21.014Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=22768423fc03405b
+2026-12-18T15:25:21.014Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=22768423fc03405b
+2026-12-18T15:25:21.025Z [R-EVIDENCE.runtime-log] fail: verdict=FAIL pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=22768423fc03405b
+2026-12-18T15:33:56.039Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=0895f4aa766c7bea
+2026-12-18T15:33:56.039Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=0895f4aa766c7bea
+2026-12-18T15:33:56.047Z [R-EVIDENCE.runtime-log] fail: verdict=FAIL pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=0895f4aa766c7bea
+2026-12-18T15:42:03.013Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=598fc55cb749caee
+2026-12-18T15:42:03.013Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=598fc55cb749caee
+2026-12-18T15:42:03.020Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=598fc55cb749caee
+2026-12-18T16:10:20.595Z [R-DIFF.v8-parity] ok: pilots=3/3 golden=150 promoted=1 witness=39 total=190 V8==wasmtime+0xA5+IN-immutable code=ec6219ea63567bf8
+2026-12-18T16:10:20.595Z [R-UI.e2e-cycle] ok: passed (5 fresh PNG screenshots) code=ec6219ea63567bf8
+2026-12-18T16:10:20.602Z [R-EVIDENCE.runtime-log] ok: verdict=PASS pilots=3 negative=25/25 sec=9/9 mutants=9/9 promoted=1 v8=ok ffi=ok sdk_py=ok sdk_node=ok integ=ok code=ec6219ea63567bf8

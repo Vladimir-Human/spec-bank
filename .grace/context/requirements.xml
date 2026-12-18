@@ -59,14 +59,14 @@
 
   <requirement id="R-SEC-ROLES" status="accepted" source="SpecBank role-isolation contract (src/doctor.rs, src/bank.rs, docs/threat-model.md)">
     <says>Strict separation between DOCTOR, OWNER, and WITNESS: DOCTOR emits one C file with binding CAS, 3-attempt cap, cycle/quarantine enforcement, fail-closed scrubbing, witness firewall, and owner-only promotion.</says>
-    <invariant id="R-SEC-ROLES.doctor-one-file" owner="M-DOCTOR" proof="test">parse_dot_reply extracts only the single C candidate between SPECBANK_CANDIDATE_BEGIN/END markers plus echoed binding and END_OF_REPORT sentinel, handling UNSAT/SPEC_CONFLICT without consuming an attempt.</invariant>
+    <invariant id="R-SEC-ROLES.doctor-one-file" owner="M-DOCTOR" proof="test">parse_dot_reply enforces canonical LF-only heal-v2 framing (rejecting BOM/CR/NUL), exact json Block 1 with binding/root_cause only, strict mutually-exclusive Block 2 tag dispatch (c for candidate markers only; empty/text/txt/UNSAT/SPEC_CONFLICT with non-empty rationale for negative replies only), and single END_OF_REPORT sentinel without consuming an attempt on UNSAT/SPEC_CONFLICT.</invariant>
     <invariant id="R-SEC-ROLES.binding-cas" owner="M-DOCTOR M-BANK" proof="test">Heal checks (spec_sha256, base_gen, base_wasm_sha256, attempt) under lock against current head and rejects stale incidents with ERR_STALE_INCIDENT (exit 5).</invariant>
     <invariant id="R-SEC-ROLES.attempts-3" owner="M-DOCTOR M-BANK" proof="test">At most 3 G1-reaching heal attempts are allowed per base gen (pre/G0 rejections do not consume attempts); further attempts fail with ERR_ATTEMPTS_EXHAUSTED (exit 5).</invariant>
     <invariant id="R-SEC-ROLES.cycle-quarantine" owner="M-DOCTOR M-BANK" proof="test">Resubmitting a wasm SHA already tried at the current gen fails with ERR_CONVERGENCE_CYCLE; submitting a SHA quarantined under the same spec_sha fails with ERR_QUARANTINED.</invariant>
     <invariant id="R-SEC-ROLES.hidden-never-staged" owner="M-DOCTOR M-WITNESS" proof="test">stage uses an explicit file allowlist and runs the witness firewall over all hidden vectors (hex, raw &gt;=8 B, serde-escaped UTF-8, sha256), failing closed with ERR_WITNESS_LEAK on any leak.</invariant>
     <invariant id="R-SEC-ROLES.witness-summary-only" owner="M-DOCTOR M-WITNESS" proof="test">Witness feedback staged for DOCTOR exposes only the single promoted counterexample plus aggregate {failed_count, class} and never raw unpromoted hidden inputs.</invariant>
     <invariant id="R-SEC-ROLES.scrub-fail-closed" owner="M-DOCTOR" proof="test">Scrubber rewrites user home paths to &lt;HOME&gt; and fails closed with ERR_SECRET_LEAK (exit 3) if any API key, JWT, PEM key, /Users/, /home/, .env, .codex, auth.json, or witness_hidden remains.</invariant>
-    <invariant id="R-SEC-ROLES.owner-only-promotes" owner="M-BANK M-DOCTOR" proof="test">Only the OWNER host writes state/ and promotes candidates after full G0-G3 verification; --retry-from only accepts canonical paths under state/&lt;p&gt;/receipts/ re-serialized as receipt.v1.</invariant>
+    <invariant id="R-SEC-ROLES.owner-only-promotes" owner="M-BANK M-DOCTOR" proof="test">Only the OWNER host writes state/ and promotes candidates after full G0-G3 verification; --retry-from bounds/parses canonical state/&lt;p&gt;/receipts/ receipt.v1 files before acquiring pilot lock and re-verifies digest/binding under lock; active_incident.json recovers from the committed stage ledger without minting a new ID; heal returns the lock-pinned committed head.</invariant>
   </requirement>
 
   <requirement id="R-SEC-LEDGER" status="accepted" source="SpecBank ledger integrity contract (src/ledger.rs, src/bank.rs)">
@@ -105,7 +105,7 @@
 
   <requirement id="R-GOLDEN" status="accepted" source="SpecBank Gate 1 golden contract (src/oracle.rs, src/pilot.rs)">
     <says>Gate 1 checks every golden and promoted witness vector for exact return code and output bytes, and promoted counterexamples remain permanently enforced.</says>
-    <invariant id="R-GOLDEN.exact" owner="M-ORACLE M-PILOT" proof="test">G1 evaluates all vectors in golden.jsonl union promoted.jsonl in F mode, requiring exact return code and byte-identical output.</invariant>
+    <invariant id="R-GOLDEN.exact" owner="M-ORACLE M-PILOT" proof="test">G1 evaluates all vectors in golden.jsonl union promoted.jsonl in F mode, rejecting empty or duplicate vector ids on ingest and requiring exact return code and byte-identical output.</invariant>
     <invariant id="R-GOLDEN.promoted-permanent" owner="M-WITNESS M-ORACLE" proof="test">A counterexample appended to state/&lt;p&gt;/promoted.jsonl stays enforced in all future G1 runs and changes spec_sha so stale incidents cannot bypass it.</invariant>
   </requirement>
 
@@ -143,7 +143,7 @@
     <says>Gate 4 verifies 64 live serving canary samples tagged with sample_gen after swap against RustReference (built-in pilots) or the configured oracle provider (custom pilots), rolling back and quarantining on confirmed candidate mismatch while rolling back without quarantine on OracleError.</says>
     <invariant id="R-CANARY.k64" owner="M-ORACLE M-PILOT" proof="test">G4 evaluates K=64 fresh seeded canary samples through Bank::eval against RustReference for built-in pilots or the configured oracle provider for custom pilots.</invariant>
     <invariant id="R-CANARY.sample-gen" owner="M-BANK M-ORACLE" proof="test">Every canary sample carries sample_gen == head.gen from the live serving snapshot.</invariant>
-    <invariant id="R-CANARY.auto-rollback" owner="M-ORACLE M-BANK" proof="test">A confirmed G4 candidate mismatch automatically rolls back (gen+1, actor HOST), quarantines the candidate wasm SHA under spec_sha, and writes a receipt.</invariant>
+    <invariant id="R-CANARY.auto-rollback" owner="M-ORACLE M-BANK" proof="test">A confirmed G4 candidate mismatch automatically rolls back (gen+1, actor HOST), quarantines the candidate wasm SHA under spec_sha, and writes a receipt; post-swap G4 commit or rollback failures return typed RECOVERY_REQUIRED(gen=...) and refuse silent retry or ACCEPTED.</invariant>
     <invariant id="R-CANARY.oracle-error" owner="M-ORACLE M-BANK" proof="test">An OracleError during G4 canary evaluation or shrinking automatically rolls back (gen+1, actor HOST) without quarantining the candidate wasm SHA or consuming heal attempts.</invariant>
   </requirement>
 
@@ -220,7 +220,7 @@
 
   <requirement id="R-EVIDENCE" status="accepted" source="SpecBank GRACE verification contract (verify.mjs, src/main.rs)">
     <says>Verification binds all evidence to a normalized-LF code hash across code, tests, pilots, web, templates, fixtures, and normative GRACE XML, writing evidence.json, latest.json, history.jsonl, and runtime.log.</says>
-    <invariant id="R-EVIDENCE.code-hash-bound" owner="M-CLI M-VERIFY" proof="test">code_hash hashes all normative source, test, pilot, web, template, fixture, and GRACE XML files with LF normalization and detects mid-run edits.</invariant>
+    <invariant id="R-EVIDENCE.code-hash-bound" owner="M-CLI M-VERIFY" proof="test">code_hash hashes all normative source (including build.rs), pilot, web, template, crates, sdk, integrations, and custom-pilots files with LF normalization, strictly enforces compiled-binary BUILT_SOURCE_SHA256 == on-disk full 64-hex SHA-256 and binary_sha256 whenever a source tree is present (reporting explicit source_tree_present=false without faking a match or writing evidence.json in installed binary-only release bundles), requires an isolated empty scratch --state for verify, and detects mid-run edits.</invariant>
     <invariant id="R-EVIDENCE.runtime-log" owner="M-CLI M-VERIFY" proof="log">verify.mjs appends current-hash ISO-8601 verdict lines (code=&lt;16hex&gt;) to .grace/evidence/runtime.log, records .grace/evidence/history.jsonl, and writes .grace/evidence/evidence.json and compact .grace/evidence/latest.json.</invariant>
   </requirement>
 
@@ -246,7 +246,7 @@
     <says>Shared hardened closed-loop Dot Inbox (CLI + UI) with cross-platform open-handle single-link containment, content-addressed op_id idempotent ingestion, torn-write watch debouncing, and strictly read-only doctor-status.</says>
     <invariant id="R-INBOX.open-handle-contained" owner="M-INBOX M-FSX M-DOCTOR" proof="test">read_inbox_file_bounded enforces flat .md host names, reparse/symlink rejection, canonical parent containment, open-handle single-link (nlink == 1 on Windows and Unix with O_NOFOLLOW|O_NONBLOCK) and &lt;= 1 MiB checks, NUL rejection, entry_id TOCTOU verification, and duplicate JSON key rejection.</invariant>
     <invariant id="R-INBOX.idempotent-ingest" owner="M-INBOX M-DOCTOR M-CLI" proof="test">ingest_entry, ingest_once, and watch_loop hold a single pilot lock, deduplicate via content-addressed op_id in ingested_replies.jsonl, debounce torn writes (&gt;= 400 ms + END_OF_REPORT), write immutable dot-archive receipts, keep inbox read-only by default, and archive safely on move.</invariant>
-    <invariant id="R-INBOX.readonly-status" owner="M-INBOX M-BANK M-CLI" proof="test">scan_inbox and doctor_status (specbank doctor-status) run strictly read-only via Ctx::open_readonly and Bank::load_readonly, emitting metadata-only summaries with zero raw Markdown, zero host paths, zero .lock creation, and zero head.json auto-repair.</invariant>
+    <invariant id="R-INBOX.readonly-status" owner="M-INBOX M-BANK M-CLI" proof="test">scan_inbox, doctor_status, and root discovery run strictly read-only without CWD autodiscovery (canonical current_exe() or explicit non-duplicate --root only) via Ctx::open_readonly and Bank::load_readonly, recovering missing active_incident.json read-only from the verified ledger with zero raw Markdown, zero host paths, zero .lock creation, and zero head.json auto-repair.</invariant>
   </requirement>
 
   <requirement id="R-UI-V2" status="accepted" source="SpecBank Mission Control UI v2 contract (src/ui.rs, src/diff.rs, web/*)">

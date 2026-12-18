@@ -195,7 +195,7 @@ jobs:
           is_win = sys.platform == "win32"
           exe_name = "specbank.exe" if is_win else "specbank"
           lib_name = "specbank_ffi.dll" if is_win else ("libspecbank_ffi.dylib" if sys.platform == "darwin" else "libspecbank_ffi.so")
-          root_name = "specbank-v0.2.0-smoke"
+          root_name = "specbank-v0.2.1-smoke"
 
           with tempfile.TemporaryDirectory(prefix="sb archive smoke ") as td:
               stage = Path(td) / "stage" / root_name
@@ -264,7 +264,7 @@ jobs:
               # Verify `specbank verify --quick` works out of the box from an extracted release archive
               vq = json.loads(run_cli("--state", str(Path(td) / "verify state"), "verify", "--quick", "--json").stdout)
               sec_map = {t.get("id"): t.get("pass") for t in vq.get("security_tests", [])}
-              assert vq.get("verdict") == "PASS" and sec_map.get("R-SEC-UI.no-innerhtml") is True and vq.get("tamper_test", {}).get("pass") is True, vq
+              assert vq.get("verdict") == "PASS" and vq.get("source_tree_present") is False and sec_map.get("R-SEC-UI.no-innerhtml") is True and vq.get("tamper_test", {}).get("pass") is True, vq
 
               # Resolve Node before stripping compiler directories from PATH (e.g. /usr/bin on Linux)
               node_bin = shutil.which("node")

@@ -20,13 +20,14 @@
 // END_MODULE_CONTRACT
 // START_MODULE_MAP
 // TEMPLATE, SENTINEL, BEGIN_MARK, END_MARK, PACK_FILES   constants
-// Candidate, parse_dot_reply, parse_reply_full, Parsed, ReplyBody   Dot reply parser (§5.5)
+// Candidate, parse_dot_reply, parse_reply_full, Parsed, ReplyBody   Dot reply parser (§5.5, SB-P1-5)
 // reject_duplicate_json_keys                            raw JSON duplicate-key validator (v2)
 // scrub, rewrite_home, find_secret, witness_needles     fail-closed scrubber + firewall (§3.3.7-8)
-// current_binding, incident_id_for, binding_for_src     binding helpers
-// render_prompt, stage, stage_locked                    incident pack (§5.4)
+// current_binding, current_binding_for_head, incident_id_for, binding_for_src, recover_active_incident_from_ledger   binding & pointer recovery helpers (A-S-01)
+// render_prompt, stage, stage_locked                    incident pack (§5.4) + pre-lock retry prep (A-S-04)
+// G4RecoveryRequired, g4_recovery_required, check_g4_commit_error   post-swap G4 recovery guard (A-S-02)
 // heal, heal_locked, save_unsat_locked, heal_from_dot, restage_after, restage_after_locked   heal flow (§5.9)
-// *_for_key / *_for_key_locked                          v2 PilotKey wrappers/cores (OracleError-isolated)
+// *_for_key / *_for_key_locked / *_with_head            v2 PilotKey wrappers/cores (OracleError-isolated, lock-pinned head A-S-03)
 // END_MODULE_MAP
 
 use std::collections::HashSet;
@@ -65,6 +66,7 @@ pub const PACK_FILES: [&str; 8] = [
 ];
 const MAX_REPLY_BYTES: usize = 1 << 20;
 const MAX_PROSE_LINES: usize = 5;
+pub const MAX_RETRY_RECEIPT_BYTES: u64 = 1024 * 1024;
 
 // START_BLOCK_DOT_REPLY
 pub struct Candidate {
@@ -185,28 +187,73 @@ pub fn reject_duplicate_json_keys(raw: &str) -> SbResult<()> {
     Ok(())
 }
 
-/// Strict §5.5 parser returning the binding and either the candidate bytes or the UNSAT text.
+fn validate_binding_fields(b: &Binding) -> SbResult<()> {
+    for (field, val) in [
+        ("spec_sha256", b.spec_sha256.as_str()),
+        ("abi_h_sha256", b.abi_h_sha256.as_str()),
+        ("base_wasm_sha256", b.base_wasm_sha256.as_str()),
+        ("base_source_sha256", b.base_source_sha256.as_str()),
+    ] {
+        if !crate::fsx::is_valid_sha256_hex(val) {
+            return Err(malformed(format!(
+                "binding.{field} must be a 64-character lowercase hex SHA-256"
+            )));
+        }
+    }
+    if b.base_bank != "A" && b.base_bank != "B" {
+        return Err(malformed(format!(
+            "binding.base_bank must be \"A\" or \"B\", got {:?}",
+            b.base_bank
+        )));
+    }
+    if b.base_gen == 0 {
+        return Err(malformed("binding.base_gen must be >= 1"));
+    }
+    if b.attempt == 0 {
+        return Err(malformed("binding.attempt must be >= 1"));
+    }
+    if b.max_attempts == 0 {
+        return Err(malformed("binding.max_attempts must be >= 1"));
+    }
+    Ok(())
+}
+
+/// Strict canonical `heal-v2` / §5.5 parser returning the binding and either the candidate bytes
+/// or the negative (`UNSAT` / `SPEC_CONFLICT`) text (SB-P1-5).
 pub fn parse_reply_full(reply: &str) -> SbResult<Parsed> {
     if reply.len() > MAX_REPLY_BYTES {
         return Err(malformed("reply larger than 1 MiB"));
     }
-    let norm = reply.replace("\r\n", "\n");
-    if norm.contains('\r') {
+    if reply.contains('\0') {
+        return Err(malformed("NUL byte forbidden in reply"));
+    }
+    if reply.starts_with('\u{feff}') {
+        return Err(malformed("UTF-8 BOM forbidden in canonical reply"));
+    }
+    if reply.contains('\r') {
         return Err(malformed(
-            "bare CR in reply (only LF or CRLF line endings are accepted)",
+            "CR / CRLF line endings forbidden in canonical reply (LF-only required)",
         ));
     }
-    let text = norm.strip_prefix('\u{feff}').unwrap_or(&norm);
-    let lines: Vec<&str> = text.split('\n').collect();
-    let last = lines
-        .iter()
-        .rposition(|l| !l.trim().is_empty())
-        .ok_or_else(|| malformed("empty reply"))?;
-    if lines[last].trim_end() != SENTINEL {
-        return Err(malformed(
-            "final non-empty line is not the standalone END_OF_REPORT sentinel (truncated reply?)",
-        ));
-    }
+
+    // Require single literal `<!-- END_OF_REPORT -->` on the final line plus 0 or 1 trailing LF.
+    let without_trailing_lf = reply.strip_suffix('\n').unwrap_or(reply);
+    let before_sentinel = match without_trailing_lf.strip_suffix(SENTINEL) {
+        Some("") => "",
+        Some(prefix) => match prefix.strip_suffix('\n') {
+            Some(p) => p,
+            None => {
+                return Err(malformed(
+                    "final line must be the standalone literal END_OF_REPORT sentinel",
+                ));
+            }
+        },
+        None => {
+            return Err(malformed(
+                "reply must end with literal <!-- END_OF_REPORT --> followed by 0 or 1 LF",
+            ));
+        }
+    };
 
     struct Block {
         info: String,
@@ -217,38 +264,53 @@ pub fn parse_reply_full(reply: &str) -> SbResult<Parsed> {
     let mut prose_before = 0usize;
     let mut stray_after = 0usize;
     let mut blocked: Option<String> = None;
-    for l in &lines[..last] {
-        let t = l.trim_end();
-        match open.as_mut() {
-            None => {
-                let ts = t.trim_start();
-                if let Some(stripped) = ts.strip_prefix("```") {
-                    let info = stripped.trim().to_string();
-                    if info.starts_with('`') {
-                        return Err(malformed("fence with more than three backticks"));
+
+    if !before_sentinel.is_empty() {
+        for l in before_sentinel.split('\n') {
+            match open.as_mut() {
+                None => {
+                    let ts = l.trim_start();
+                    if ts.starts_with("~~~") {
+                        return Err(malformed("tilde code fences are forbidden"));
                     }
-                    open = Some(Block {
-                        info,
-                        content: Vec::new(),
-                    });
-                } else if ts == SENTINEL {
-                    return Err(malformed("duplicate END_OF_REPORT sentinel"));
-                } else if !ts.is_empty() {
-                    if ts.starts_with("BLOCKED") {
-                        blocked = Some(ts.to_string());
-                    }
-                    if blocks.is_empty() {
-                        prose_before += 1;
-                    } else {
-                        stray_after += 1;
+                    if let Some(stripped) = l.strip_prefix("```") {
+                        if stripped.starts_with('`') {
+                            return Err(malformed("fence with more than three backticks"));
+                        }
+                        if stripped.chars().any(char::is_whitespace) {
+                            return Err(malformed(
+                                "code fence tag must not contain whitespace or extra tokens",
+                            ));
+                        }
+                        open = Some(Block {
+                            info: stripped.to_string(),
+                            content: Vec::new(),
+                        });
+                    } else if ts.starts_with("```") {
+                        return Err(malformed("indented code fences are forbidden"));
+                    } else if l.trim() == SENTINEL {
+                        return Err(malformed("duplicate END_OF_REPORT sentinel"));
+                    } else if !ts.is_empty() {
+                        if ts.starts_with("BLOCKED") {
+                            blocked = Some(ts.trim_end().to_string());
+                        }
+                        if blocks.is_empty() {
+                            prose_before += 1;
+                        } else {
+                            stray_after += 1;
+                        }
                     }
                 }
-            }
-            Some(b) => {
-                if t.trim() == "```" {
-                    blocks.push(open.take().expect("open block"));
-                } else {
-                    b.content.push((*l).to_string());
+                Some(b) => {
+                    if l == "```" {
+                        blocks.push(open.take().expect("open block"));
+                    } else if l.trim() == "```" {
+                        return Err(malformed(
+                            "closing code fence must be literal ``` without surrounding whitespace",
+                        ));
+                    } else {
+                        b.content.push(l.to_string());
+                    }
                 }
             }
         }
@@ -283,7 +345,7 @@ pub fn parse_reply_full(reply: &str) -> SbResult<Parsed> {
         )));
     }
 
-    // Block 1: {"binding": {...}, "root_cause": [...]}
+    // Block 1: exact ```json block with ONLY {"binding": {...}, "root_cause": [...]}
     if blocks[0].info != "json" {
         return Err(malformed("first fenced block must be ```json"));
     }
@@ -303,6 +365,7 @@ pub fn parse_reply_full(reply: &str) -> SbResult<Parsed> {
             .ok_or_else(|| malformed("json block lacks binding"))?,
     )
     .map_err(|e| malformed(format!("binding echo: {e}")))?;
+    validate_binding_fields(&binding)?;
     let root_cause: Vec<String> = match obj.get("root_cause") {
         None => Vec::new(),
         Some(Value::Array(a)) => a
@@ -316,41 +379,99 @@ pub fn parse_reply_full(reply: &str) -> SbResult<Parsed> {
         Some(_) => return Err(malformed("root_cause must be an array")),
     };
 
-    // Block 2: c candidate or UNSAT / SPEC_CONFLICT
+    // Block 2: strict mutually-exclusive dispatch by fence info tag (SB-P1-5).
     let b2 = &blocks[1];
-    let first = b2
-        .content
-        .iter()
-        .map(|l| l.trim())
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    let body = if first == "UNSAT" || first == "SPEC_CONFLICT" {
-        ReplyBody::Unsat(b2.content.join("\n"))
-    } else if b2.info == "c" {
-        let mut code = b2.content.join("\n");
-        code.push('\n');
-        if count_occ(&code, BEGIN_MARK) != 1 || count_occ(&code, END_MARK) != 1 {
-            return Err(malformed(
-                "c block must contain exactly one SPECBANK_CANDIDATE_BEGIN and one _END marker",
-            ));
+    let body = match b2.info.as_str() {
+        "c" => {
+            // ONLY candidate path; ```c\nUNSAT MUST fail with ErrDotReplyMalformed!
+            let mut code = b2.content.join("\n");
+            code.push('\n');
+            if count_occ(&code, BEGIN_MARK) != 1 || count_occ(&code, END_MARK) != 1 {
+                return Err(malformed(
+                    "c block must contain exactly one SPECBANK_CANDIDATE_BEGIN and one _END marker",
+                ));
+            }
+            let b = code.find(BEGIN_MARK).expect("counted") + BEGIN_MARK.len();
+            let e = code.find(END_MARK).expect("counted");
+            if e < b {
+                return Err(malformed("SPECBANK_CANDIDATE_END precedes _BEGIN"));
+            }
+            let src = code.as_bytes()[b..e].to_vec();
+            if src.iter().all(|c| c.is_ascii_whitespace()) {
+                return Err(malformed("empty candidate between markers"));
+            }
+            if root_cause.is_empty() || !root_cause.iter().all(|c| is_citation(c)) {
+                return Err(malformed("root_cause must list file:line citations"));
+            }
+            ReplyBody::Candidate(src)
         }
-        let b = code.find(BEGIN_MARK).expect("counted") + BEGIN_MARK.len();
-        let e = code.find(END_MARK).expect("counted");
-        if e < b {
-            return Err(malformed("SPECBANK_CANDIDATE_END precedes _BEGIN"));
+        "" | "text" | "txt" => {
+            // ONLY negative path: first non-empty line MUST be strictly UNSAT or SPEC_CONFLICT,
+            // followed by non-empty rationale lines (bare marker alone is rejected).
+            let first_idx = b2
+                .content
+                .iter()
+                .position(|l| !l.trim().is_empty())
+                .ok_or_else(|| malformed("empty second fenced block"))?;
+            let first_line = b2.content[first_idx].trim();
+            if first_line != "UNSAT" && first_line != "SPEC_CONFLICT" {
+                return Err(malformed(
+                    "untagged/text second fenced block must start with UNSAT or SPEC_CONFLICT",
+                ));
+            }
+            let has_rationale = b2.content[first_idx + 1..]
+                .iter()
+                .any(|l| !l.trim().is_empty());
+            if !has_rationale {
+                return Err(malformed(
+                    "UNSAT / SPEC_CONFLICT block must include non-empty rationale after the marker line",
+                ));
+            }
+            if !root_cause.iter().all(|c| is_citation(c)) {
+                return Err(malformed("root_cause must list file:line citations"));
+            }
+            ReplyBody::Unsat(b2.content.join("\n"))
         }
-        let src = code.as_bytes()[b..e].to_vec();
-        if src.iter().all(|c| c.is_ascii_whitespace()) {
-            return Err(malformed("empty candidate between markers"));
+        "UNSAT" | "SPEC_CONFLICT" => {
+            // ONLY negative path: if first non-empty line is UNSAT or SPEC_CONFLICT, it MUST match
+            // b2.info; and there MUST be non-empty rationale text (bare marker alone is rejected).
+            let first_idx = b2
+                .content
+                .iter()
+                .position(|l| !l.trim().is_empty())
+                .ok_or_else(|| {
+                    malformed("tagged UNSAT / SPEC_CONFLICT block must contain non-empty rationale")
+                })?;
+            let first_line = b2.content[first_idx].trim();
+            let text = if first_line == "UNSAT" || first_line == "SPEC_CONFLICT" {
+                if first_line != b2.info {
+                    return Err(malformed(format!(
+                        "mismatched negative tag ```{} with first line {}",
+                        b2.info, first_line
+                    )));
+                }
+                let has_rationale = b2.content[first_idx + 1..]
+                    .iter()
+                    .any(|l| !l.trim().is_empty());
+                if !has_rationale {
+                    return Err(malformed(
+                        "UNSAT / SPEC_CONFLICT block must include non-empty rationale after the marker line",
+                    ));
+                }
+                b2.content.join("\n")
+            } else {
+                format!("{}\n{}", b2.info, b2.content.join("\n"))
+            };
+            if !root_cause.iter().all(|c| is_citation(c)) {
+                return Err(malformed("root_cause must list file:line citations"));
+            }
+            ReplyBody::Unsat(text)
         }
-        if root_cause.is_empty() || !root_cause.iter().all(|c| is_citation(c)) {
-            return Err(malformed("root_cause must list file:line citations"));
+        other => {
+            return Err(malformed(format!(
+                "unsupported second fenced block tag {other:?} (expected c, empty/text/txt with UNSAT|SPEC_CONFLICT, or UNSAT|SPEC_CONFLICT)"
+            )));
         }
-        ReplyBody::Candidate(src)
-    } else {
-        return Err(malformed(
-            "second fenced block must be ```c or start with UNSAT / SPEC_CONFLICT",
-        ));
     };
     Ok(Parsed {
         binding,
@@ -774,8 +895,262 @@ fn read_incident(path: &Path) -> SbResult<Incident> {
         .map_err(|e| SbError::new(ErrCode::ErrStaleIncident, format!("incident.json: {e}")))
 }
 
-/// Binding for `heal --src`: explicit incident file, else the active incident pointer, else the
-/// current head (equivalent to a freshly staged incident).
+/// Typed recovery-required descriptor emitted when G4 fails after a committed swap (A-S-02).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct G4RecoveryRequired {
+    pub target_gen: u64,
+    pub phase: String,
+    pub active_wasm_sha256: String,
+    pub cause_code: ErrCode,
+    pub detail: String,
+}
+
+fn parse_staged_detail(detail: &str) -> Option<(String, Option<String>, Option<String>)> {
+    let rest = detail.strip_prefix("staged ")?;
+    let mut parts = rest.split_whitespace();
+    let inc_id = parts.next()?.to_string();
+    if inc_id.is_empty() {
+        return None;
+    }
+    let toks: Vec<&str> = parts.collect();
+    let dir_rel = toks
+        .iter()
+        .find_map(|tok| tok.strip_prefix("dir=").map(|s| s.to_string()));
+    let manifest_sha = toks
+        .iter()
+        .find_map(|tok| tok.strip_prefix("manifest_sha="))
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(|s| s.to_string());
+    Some((inc_id, dir_rel, manifest_sha))
+}
+
+fn is_safe_incident_dir_rel(rel: &str) -> bool {
+    if let Some(sub) = rel.strip_prefix("incidents/") {
+        !sub.is_empty()
+            && !sub.contains('/')
+            && !sub.contains('\\')
+            && !sub.contains("..")
+            && crate::fsx::valid_name(sub)
+    } else {
+        false
+    }
+}
+
+fn verify_staged_incident_dir(
+    pstate: &Path,
+    dir_rel: &str,
+    expected_id: &str,
+    binding: &Binding,
+    expected_manifest_sha: Option<&str>,
+) -> SbResult<bool> {
+    if !is_safe_incident_dir_rel(dir_rel) {
+        return Ok(false);
+    }
+    let dir = pstate.join(dir_rel);
+    crate::fsx::check_no_reparse(&dir)?;
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    // U-13: Verify exact PACK_FILES allowlist (no missing files, no extra/stray entries, no symlinks).
+    let mut seen: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let fp = entry.path();
+        crate::fsx::check_no_reparse(&fp)?;
+        let Ok(fname) = entry.file_name().into_string() else {
+            return Ok(false);
+        };
+        if !PACK_FILES.contains(&fname.as_str()) {
+            return Ok(false);
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&fp) else {
+            return Ok(false);
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Ok(false);
+        }
+        seen.push(fname);
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    if seen.len() != PACK_FILES.len() {
+        return Ok(false);
+    }
+
+    // Verify manifest.json digest against ledger manifest_sha= pin (when present) and verify EVERY pack file SHA-256!
+    let manifest_bytes = crate::fsx::read_file_bounded(&dir.join("manifest.json"), 1 << 20)?;
+    if let Some(exp_sha) = expected_manifest_sha
+        && crate::abi::sha256_hex(&manifest_bytes) != exp_sha
+    {
+        return Ok(false);
+    }
+    let Ok(manifest_entries) = serde_json::from_slice::<Vec<ManifestEntry>>(&manifest_bytes) else {
+        return Ok(false);
+    };
+    let mut verified_files = std::collections::HashSet::new();
+    let mut incident_bytes: Option<Vec<u8>> = None;
+    for ent in &manifest_entries {
+        if ent.rel == "manifest.json"
+            || !PACK_FILES.contains(&ent.rel.as_str())
+            || !verified_files.insert(ent.rel.clone())
+        {
+            return Ok(false);
+        }
+        let fbytes = crate::fsx::read_file_bounded(&dir.join(&ent.rel), 16 << 20)?;
+        if crate::abi::sha256_hex(&fbytes) != ent.sha256 || line_count(&fbytes) != ent.lines {
+            return Ok(false);
+        }
+        if ent.rel == "incident.json" {
+            incident_bytes = Some(fbytes);
+        }
+    }
+    if verified_files.len() != PACK_FILES.len() - 1 {
+        return Ok(false);
+    }
+    let Some(inc_bytes) = incident_bytes else {
+        return Ok(false);
+    };
+    let Ok(inc) = serde_json::from_slice::<Incident>(&inc_bytes) else {
+        return Ok(false);
+    };
+    Ok(inc.incident_id == expected_id && inc.binding == *binding)
+}
+
+/// Pure read-only derivation of the committed active incident pointer from verified `ledger.jsonl`
+/// and `incidents/` on disk (A-S-01: committed ledger is authoritative; `active_incident.json` is
+/// a derived projection that can be recovered without minting a new ID if pointer write failed).
+pub fn recover_active_incident_from_ledger(
+    ctx: &Ctx,
+    key: &PilotKey,
+    binding: &Binding,
+) -> SbResult<Option<ActiveIncident>> {
+    let lpath = crate::bank::ledger_path_for_key(ctx, key);
+    if !lpath.exists() {
+        return Ok(None);
+    }
+    let entries = crate::ledger::read_verified_for_key(&lpath)?;
+    let expected_id = incident_id_for_key(key, binding);
+    let pstate = ctx.state.join(key.name());
+
+    for e in entries.iter().rev() {
+        if crate::ledger::is_gen_bumping(&e.event)
+            || e.r#gen != binding.base_gen
+            || e.spec_sha != binding.spec_sha256
+        {
+            break;
+        }
+        if e.event == "heal_reject"
+            && e.gates
+                .as_ref()
+                .is_some_and(|g| g.g1 != crate::schema::GateMark::Skip)
+        {
+            break;
+        }
+        if e.event == "stage" && e.attempt == binding.attempt {
+            let Some((inc_id, dir_rel_opt, manifest_sha_opt)) = parse_staged_detail(&e.detail)
+            else {
+                continue;
+            };
+            if inc_id != expected_id {
+                continue;
+            }
+            if let Some(rel) = dir_rel_opt {
+                if verify_staged_incident_dir(
+                    &pstate,
+                    &rel,
+                    &expected_id,
+                    binding,
+                    manifest_sha_opt.as_deref(),
+                )? {
+                    return Ok(Some(ActiveIncident {
+                        incident_id: expected_id,
+                        dir: rel,
+                    }));
+                }
+                return Err(SbError::new(
+                    ErrCode::ErrTampered,
+                    format!(
+                        "committed stage ledger entry seq={} references missing or corrupt incident dir '{}'",
+                        e.seq, rel
+                    ),
+                ));
+            }
+            // Legacy stage ledger entry without `dir=`: scan gen-<G>-a<N>[-r<rev>] highest rev first.
+            let inc_root = pstate.join("incidents");
+            crate::fsx::check_no_reparse(&inc_root)?;
+            if inc_root.is_dir() {
+                let base_name = incident_dir_name(binding);
+                let mut candidates: Vec<(u64, String)> = Vec::new();
+                for ent in std::fs::read_dir(&inc_root)?.flatten() {
+                    let fname = ent.file_name().to_string_lossy().to_string();
+                    if fname == base_name {
+                        candidates.push((0, format!("incidents/{fname}")));
+                    } else if let Some(rest) = fname.strip_prefix(&format!("{base_name}-r"))
+                        && let Ok(rev) = rest.parse::<u64>()
+                    {
+                        candidates.push((rev, format!("incidents/{fname}")));
+                    }
+                }
+                candidates.sort_by_key(|(rev, _)| std::cmp::Reverse(*rev));
+                for (_, rel) in candidates {
+                    if verify_staged_incident_dir(
+                        &pstate,
+                        &rel,
+                        &expected_id,
+                        binding,
+                        manifest_sha_opt.as_deref(),
+                    )? {
+                        return Ok(Some(ActiveIncident {
+                            incident_id: expected_id,
+                            dir: rel,
+                        }));
+                    }
+                }
+            }
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+fn read_active_incident_ptr_opt(pstate: &Path) -> SbResult<Option<ActiveIncident>> {
+    let ptr = pstate.join("active_incident.json");
+    crate::fsx::check_no_reparse(&ptr)?;
+    let Some(bytes) = crate::fsx::read_file_bounded_opt(&ptr, 64 * 1024)? else {
+        return Ok(None);
+    };
+    match serde_json::from_slice::<ActiveIncident>(&bytes) {
+        Ok(a) if is_safe_incident_dir_rel(&a.dir) => Ok(Some(a)),
+        _ => Ok(None),
+    }
+}
+
+fn committed_incident_matches_prior(pstate: &Path, dir_rel: &str, prior: Option<&Receipt>) -> bool {
+    let Ok(bytes) =
+        crate::fsx::read_file_bounded(&pstate.join(dir_rel).join("incident.json"), 1 << 20)
+    else {
+        return false;
+    };
+    let Ok(inc) = serde_json::from_slice::<Incident>(&bytes) else {
+        return false;
+    };
+    match prior {
+        None => true,
+        Some(r) => {
+            let expected = serde_json::to_value(r).ok();
+            inc.failure_evidence.prior_receipt == expected
+        }
+    }
+}
+
+fn write_active_incident_ptr(pstate: &Path, ptr: &ActiveIncident) -> SbResult<()> {
+    let ptr_bytes =
+        serde_json::to_vec_pretty(ptr).map_err(|e| SbError::new(ErrCode::ErrIo, e.to_string()))?;
+    crate::fsx::atomic_write(&pstate.join("active_incident.json"), &ptr_bytes)
+}
+
+/// Binding for `heal --src`: explicit incident file, else the active incident pointer (or
+/// recovered committed stage ledger entry), else the current head.
 pub fn binding_for_src(ctx: &Ctx, p: PilotId, incident: Option<&Path>) -> SbResult<Binding> {
     if let Some(path) = incident {
         return Ok(read_incident(path)?.binding);
@@ -790,7 +1165,7 @@ pub fn binding_for_src(ctx: &Ctx, p: PilotId, incident: Option<&Path>) -> SbResu
                 format!("active_incident.json: {e}"),
             )
         })?;
-        if a.dir.starts_with("incidents/") && !a.dir.contains("..") && !a.dir.contains('\\') {
+        if is_safe_incident_dir_rel(&a.dir) {
             let path = pdir.join(&a.dir).join("incident.json");
             if path.exists() {
                 return Ok(read_incident(&path)?.binding);
@@ -798,7 +1173,12 @@ pub fn binding_for_src(ctx: &Ctx, p: PilotId, incident: Option<&Path>) -> SbResu
         }
     }
     let bank = Bank::load(ctx, p)?;
-    Ok(current_binding(&bank))
+    let cur = current_binding(&bank);
+    if let Some(recovered) = recover_active_incident_from_ledger(ctx, &PilotKey::Builtin(p), &cur)?
+    {
+        return Ok(read_incident(&pdir.join(&recovered.dir).join("incident.json"))?.binding);
+    }
+    Ok(cur)
 }
 // END_BLOCK_BINDING
 
@@ -955,11 +1335,24 @@ fn retry_section(r: &Receipt) -> String {
     s
 }
 
-/// `stage --retry-from`: canonical path under state/<p>/receipts/, no reparse points, parsed as
-/// receipt.v1 and re-serialized (never raw-copied).
-fn load_retry_receipt(ctx: &Ctx, p: PilotId, path: &Path) -> SbResult<Receipt> {
-    let rdir = ctx.state.join(p.name()).join("receipts");
+struct PreparedRetryReceipt {
+    canon_path: PathBuf,
+    sha256: String,
+    receipt: Receipt,
+}
+
+/// Bounds, validates, and parses `--retry-from` receipt bytes BEFORE acquiring the pilot lock
+/// (A-S-04): rejects reparse points, outside-receipts escapes, >1 MiB files, duplicate JSON keys,
+/// and non-REJECTED receipts; returns its content digest so the locked stage can verify identity
+/// and binding rev under lock.
+fn prepare_retry_receipt(
+    ctx: &Ctx,
+    pilot_name: &str,
+    path: &Path,
+) -> SbResult<PreparedRetryReceipt> {
+    crate::fsx::validate_path_allow_verbatim_disk(path)?;
     crate::fsx::check_no_reparse(path)?;
+    let rdir = ctx.state.join(pilot_name).join("receipts");
     crate::fsx::check_no_reparse(&rdir)?;
     let canon_dir = std::fs::canonicalize(&rdir)
         .map_err(|_| SbError::new(ErrCode::ErrBadName, "no receipts dir"))?;
@@ -972,13 +1365,23 @@ fn load_retry_receipt(ctx: &Ctx, p: PilotId, path: &Path) -> SbResult<Receipt> {
         ));
     }
     crate::fsx::check_no_reparse(&canon)?;
-    let r: Receipt = serde_json::from_slice(&std::fs::read(&canon)?).map_err(|e| {
+    let raw = crate::fsx::read_file_bounded(&canon, MAX_RETRY_RECEIPT_BYTES)?;
+    let sha256 = crate::abi::sha256_hex(&raw);
+    let raw_str = std::str::from_utf8(&raw)
+        .map_err(|_| SbError::new(ErrCode::ErrBadName, "retry receipt is not valid UTF-8"))?;
+    reject_duplicate_json_keys(raw_str).map_err(|e| {
+        SbError::new(
+            ErrCode::ErrBadName,
+            format!("retry receipt JSON invalid: {}", e.detail),
+        )
+    })?;
+    let r: Receipt = serde_json::from_str(raw_str).map_err(|e| {
         SbError::new(
             ErrCode::ErrBadName,
             format!("retry receipt is not receipt.v1: {e}"),
         )
     })?;
-    if r.schema != RECEIPT_SCHEMA || r.pilot != p.name() {
+    if r.schema != RECEIPT_SCHEMA || r.pilot != pilot_name {
         return Err(SbError::new(
             ErrCode::ErrBadName,
             "retry receipt schema/pilot mismatch",
@@ -990,7 +1393,28 @@ fn load_retry_receipt(ctx: &Ctx, p: PilotId, path: &Path) -> SbResult<Receipt> {
             "retry receipt must be a REJECTED receipt with an error_code",
         ));
     }
-    Ok(r)
+    Ok(PreparedRetryReceipt {
+        canon_path: canon,
+        sha256,
+        receipt: r,
+    })
+}
+
+/// Re-verifies retry receipt digest and binding rev UNDER the pilot lock (A-S-04).
+fn verify_prepared_retry_under_lock(
+    prep: &PreparedRetryReceipt,
+    binding: &Binding,
+) -> SbResult<()> {
+    crate::fsx::check_no_reparse(&prep.canon_path)?;
+    let locked_raw = crate::fsx::read_file_bounded(&prep.canon_path, MAX_RETRY_RECEIPT_BYTES)?;
+    let locked_sha = crate::abi::sha256_hex(&locked_raw);
+    if locked_sha != prep.sha256 {
+        return Err(SbError::new(
+            ErrCode::ErrStaleIncident,
+            "retry receipt digest changed before pilot lock was acquired",
+        ));
+    }
+    verify_retry_receipt_binding(&prep.receipt, binding)
 }
 
 fn verify_retry_receipt_binding(r: &Receipt, binding: &Binding) -> SbResult<()> {
@@ -1142,11 +1566,26 @@ fn lock_pilot_existing(state_dir: &Path, p: PilotId) -> SbResult<crate::fsx::Sta
     crate::fsx::lock_pilot(state_dir, p)
 }
 
-/// `stage <p> [--retry-from receipt]` (§5.4): builds the 8-file pack, scrubs the final bytes
-/// (fail-closed, nothing written on failure), writes it + active_incident.json, ledger `stage`.
+/// `stage <p> [--retry-from receipt]` (§5.4): bounds & parses `--retry-from` BEFORE acquiring
+/// pilot lock (A-S-04), recovers uncommitted active pointer from ledger without minting a new ID
+/// (A-S-01), builds the 8-file pack behind fail-closed scrubbing, and commits ledger + pointer.
 pub fn stage(ctx: &Ctx, p: PilotId, retry_from: Option<&Path>) -> SbResult<PathBuf> {
+    let pdir = ctx.state.join(p.name());
+    crate::fsx::check_no_reparse(&ctx.state)?;
+    crate::fsx::check_no_reparse(&pdir)?;
+    if !pdir.exists() || !pdir.is_dir() {
+        return Err(SbError::new(
+            ErrCode::ErrStateMissing,
+            format!("pilot {} is not initialized (missing state dir)", p.name()),
+        ));
+    }
+    // A-S-04: bound & parse retry receipt BEFORE acquiring pilot lock.
+    let prepared = match retry_from {
+        Some(path) => Some(prepare_retry_receipt(ctx, p.name(), path)?),
+        None => None,
+    };
     let lock = lock_pilot_existing(&ctx.state, p)?;
-    stage_locked(ctx, p, &lock, retry_from)
+    stage_locked_with_prepared(ctx, p, &lock, prepared.as_ref())
 }
 
 /// Single-lock `stage` helper for callers (such as `src/inbox.rs`) that already hold `StateLock`.
@@ -1155,6 +1594,19 @@ pub fn stage_locked(
     p: PilotId,
     lock: &crate::fsx::StateLock,
     retry_from: Option<&Path>,
+) -> SbResult<PathBuf> {
+    let prepared = match retry_from {
+        Some(path) => Some(prepare_retry_receipt(ctx, p.name(), path)?),
+        None => None,
+    };
+    stage_locked_with_prepared(ctx, p, lock, prepared.as_ref())
+}
+
+fn stage_locked_with_prepared(
+    ctx: &Ctx,
+    p: PilotId,
+    lock: &crate::fsx::StateLock,
+    prepared: Option<&PreparedRetryReceipt>,
 ) -> SbResult<PathBuf> {
     verify_lock_pilot(p, lock)?;
     let mut bank = Bank::load(ctx, p)?;
@@ -1174,14 +1626,29 @@ pub fn stage_locked(
     }
     let binding = current_binding(&bank);
     let incident_id = incident_id_for(p, &binding);
-    let prior = match retry_from {
-        Some(path) => {
-            let r = load_retry_receipt(ctx, p, path)?;
-            verify_retry_receipt_binding(&r, &binding)?;
-            Some(r)
+    let prior = match prepared {
+        Some(prep) => {
+            verify_prepared_retry_under_lock(prep, &binding)?;
+            Some(prep.receipt.clone())
         }
         None => None,
     };
+
+    // A-S-01: If a `stage` ledger entry already committed for this exact `(gen, spec_sha, attempt)`
+    // but `active_incident.json` is missing or stale (pointer write failed after ledger commit),
+    // recover the pointer atomically WITHOUT minting a new incident directory or ledger entry.
+    let pstate = ctx.state.join(p.name());
+    if let Some(committed_ptr) =
+        recover_active_incident_from_ledger(ctx, &PilotKey::Builtin(p), &binding)?
+    {
+        let existing_ptr = read_active_incident_ptr_opt(&pstate)?;
+        if existing_ptr.as_ref() != Some(&committed_ptr)
+            && committed_incident_matches_prior(&pstate, &committed_ptr.dir, prior.as_ref())
+        {
+            write_active_incident_ptr(&pstate, &committed_ptr)?;
+            return Ok(pstate.join(&committed_ptr.dir));
+        }
+    }
     let spec = pilot::load_spec(&ctx.root, p)?;
     let pdir_src = pilot::pilot_dir(&ctx.root, p);
     let golden_bytes = std::fs::read(pdir_src.join("golden.jsonl"))?;
@@ -1449,6 +1916,11 @@ pub fn stage_locked(
             "staged incident dir missing allowlist files",
         ));
     }
+    let manifest_sha = all
+        .iter()
+        .find(|(r, _)| r == "manifest.json")
+        .map(|(_, b)| crate::abi::sha256_hex(b))
+        .ok_or_else(|| SbError::new(ErrCode::ErrIo, "missing manifest.json bytes"))?;
     let entry = oracle::ledger_entry(
         &bank,
         "stage",
@@ -1458,7 +1930,7 @@ pub fn stage_locked(
         None,
         None,
         None,
-        &format!("staged {incident_id} ({trigger})"),
+        &format!("staged {incident_id} ({trigger}) dir={dir_rel} manifest_sha={manifest_sha}"),
     )?;
     rename_dir_retry(&tmp_dir, &dir)?;
     tmp_guard.0 = None;
@@ -1470,9 +1942,7 @@ pub fn stage_locked(
         incident_id: incident_id.clone(),
         dir: dir_rel.clone(),
     };
-    let ptr_bytes =
-        serde_json::to_vec_pretty(&ptr).map_err(|e| SbError::new(ErrCode::ErrIo, e.to_string()))?;
-    crate::fsx::atomic_write(&pstate.join("active_incident.json"), &ptr_bytes)?;
+    write_active_incident_ptr(&pstate, &ptr)?;
     Ok(dir)
 }
 // END_BLOCK_STAGE
@@ -1503,31 +1973,91 @@ fn delta(base: &[String], cand: &[String]) -> RegressionDelta {
     d
 }
 
-/// Fail-closed check after `oracle::run_g4_with`: if `canary_pass` failed to commit to the
-/// ledger, return an explicit error stating `swap_active` already succeeded to `new_gen` instead
-/// of silently emitting `Verdict::Accepted` (S3-01).
-pub fn check_g4_commit_error(new_gen: u64, g4: &oracle::GateReport) -> SbResult<()> {
+/// Inspects a post-swap `oracle::GateReport` and extracts typed `G4RecoveryRequired` whenever G4
+/// failed to commit `canary_pass` OR failed to roll back/restore the prior active bank (A-S-02).
+pub fn g4_recovery_required(new_gen: u64, g4: &oracle::GateReport) -> Option<G4RecoveryRequired> {
+    if let Some(rr) = g4.stats.get("recovery_required")
+        && rr.get("required").and_then(Value::as_bool) == Some(true)
+    {
+        let target_gen = rr
+            .get("target_gen")
+            .and_then(Value::as_u64)
+            .unwrap_or(new_gen);
+        let phase = rr
+            .get("phase")
+            .and_then(Value::as_str)
+            .unwrap_or("g4_post_swap")
+            .to_string();
+        let active_wasm_sha256 = rr
+            .get("active_wasm_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let cause_code = rr
+            .get("cause_code")
+            .and_then(Value::as_str)
+            .and_then(ErrCode::parse)
+            .unwrap_or(ErrCode::ErrTampered);
+        let detail = rr
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("post-swap G4 did not complete cleanly")
+            .to_string();
+        return Some(G4RecoveryRequired {
+            target_gen,
+            phase,
+            active_wasm_sha256,
+            cause_code,
+            detail,
+        });
+    }
     if let Some(le) = g4.stats.get("ledger_error") {
         let code_s = le["code"]
             .as_str()
             .or_else(|| le.as_str())
             .unwrap_or("ERR_IO");
-        let code = ErrCode::parse(code_s).unwrap_or(ErrCode::ErrIo);
+        let cause_code = ErrCode::parse(code_s).unwrap_or(ErrCode::ErrIo);
         let detail = le["detail"]
             .as_str()
-            .unwrap_or("canary_pass ledger append failed");
-        return Err(SbError::new(
-            code,
-            format!(
-                "swap_active succeeded to gen {new_gen}, but canary_pass ledger append failed ({detail}); reconcile state before retrying"
-            ),
-        ));
+            .unwrap_or("canary_pass ledger append failed")
+            .to_string();
+        return Some(G4RecoveryRequired {
+            target_gen: new_gen,
+            phase: "canary_pass_commit".to_string(),
+            active_wasm_sha256: String::new(),
+            cause_code,
+            detail,
+        });
     }
-    if g4.marks.g4 != crate::schema::GateMark::Pass {
-        return Err(SbError::new(
-            ErrCode::ErrIo,
-            format!("swap_active succeeded to gen {new_gen}, but G4 commit did not reach Pass"),
-        ));
+    if g4.receipt.is_none() && g4.marks.g4 != crate::schema::GateMark::Pass {
+        return Some(G4RecoveryRequired {
+            target_gen: new_gen,
+            phase: "g4_incomplete".to_string(),
+            active_wasm_sha256: String::new(),
+            cause_code: ErrCode::ErrIo,
+            detail: "G4 commit did not reach Pass".to_string(),
+        });
+    }
+    None
+}
+
+/// Fail-closed check after `oracle::run_g4_with`: if `canary_pass` failed to commit to the
+/// ledger or post-swap rollback failed, return a typed `RECOVERY_REQUIRED(gen=...)` error
+/// instead of silently emitting `Verdict::Accepted` or auto-retrying (S3-01, A-S-02).
+pub fn check_g4_commit_error(new_gen: u64, g4: &oracle::GateReport) -> SbResult<()> {
+    if let Some(rec) = g4_recovery_required(new_gen, g4) {
+        let msg = if rec.phase == "canary_pass_commit" {
+            format!(
+                "RECOVERY_REQUIRED(gen={}, phase={}, active_sha={}): swap_active succeeded to gen {}, but canary_pass ledger append failed ({}); reconcile state before retrying",
+                rec.target_gen, rec.phase, rec.active_wasm_sha256, rec.target_gen, rec.detail
+            )
+        } else {
+            format!(
+                "RECOVERY_REQUIRED(gen={}, phase={}, active_sha={}): swap_active succeeded to gen {}, but G4 did not complete cleanly ({}); reconcile state before retrying",
+                rec.target_gen, rec.phase, rec.active_wasm_sha256, rec.target_gen, rec.detail
+            )
+        };
+        return Err(SbError::new(rec.cause_code, msg));
     }
     Ok(())
 }
@@ -1679,6 +2209,7 @@ pub fn heal_locked(
     let mut rc4 = rc.clone();
     rc4.attempts_remaining = MAX_ATTEMPTS.saturating_sub(attempt);
     let g4 = oracle::run_g4_with(ctx, &mut bank, lock, seed, Some(&rc4));
+    let g4_rec = g4_recovery_required(new_gen, &g4);
     let reg = Some(delta(&base_failing, &[]));
     let receipt = match g4.receipt {
         Some(mut r) => {
@@ -1687,6 +2218,20 @@ pub fn heal_locked(
             r.attempts_remaining = MAX_ATTEMPTS.saturating_sub(attempt);
             r.binding = rc.binding.clone();
             r.regression_delta = reg;
+            if let Some(rec) = g4_rec {
+                let _ = write_receipt(ctx, p, base_gen, attempt, &r);
+                return Err(SbError::new(
+                    rec.cause_code,
+                    format!(
+                        "RECOVERY_REQUIRED(gen={}, phase={}, active_sha={}): swap_active succeeded to gen {}, G4 failed and recovery is required ({}); reconcile state before retrying",
+                        rec.target_gen,
+                        rec.phase,
+                        rec.active_wasm_sha256,
+                        rec.target_gen,
+                        rec.detail
+                    ),
+                ));
+            }
             r
         }
         None => {
@@ -1767,14 +2312,21 @@ pub fn save_unsat_locked(
     let mut dir_rel = format!("incidents/{}", incident_dir_name(binding));
     let ptr = pstate.join("active_incident.json");
     crate::fsx::check_no_reparse(&ptr)?;
+    let mut matched_ptr = false;
     if ptr.exists()
         && let Ok(a) = serde_json::from_slice::<ActiveIncident>(&std::fs::read(&ptr)?)
         && a.incident_id == cur_id
-        && a.dir.starts_with("incidents/")
-        && !a.dir.contains("..")
-        && !a.dir.contains('\\')
+        && is_safe_incident_dir_rel(&a.dir)
     {
         dir_rel = a.dir;
+        matched_ptr = true;
+    }
+    if !matched_ptr
+        && let Some(recovered) =
+            recover_active_incident_from_ledger(ctx, &PilotKey::Builtin(p), binding)?
+    {
+        write_active_incident_ptr(&pstate, &recovered)?;
+        dir_rel = recovered.dir;
     }
     let dir = pstate.join(&dir_rel);
     ensure_dir(&dir)?;
@@ -1833,6 +2385,15 @@ pub fn restage_after_locked(
     verify_lock_pilot(p, lock)?;
     if r.verdict != Verdict::Rejected || !matches!(r.stage.as_str(), "g1" | "g2" | "g3" | "g4") {
         return Ok(None);
+    }
+    if r.stage == "g4" && !r.bank_active_unchanged {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "RECOVERY_REQUIRED(gen={}): refusing silent retry after unrecovered post-swap G4 failure",
+                r.binding.base_gen.saturating_add(1)
+            ),
+        ));
     }
     let bank = Bank::load(ctx, p)?;
     if oracle::head_view(&bank).attempts_used >= MAX_ATTEMPTS {
@@ -1923,7 +2484,7 @@ pub fn binding_for_src_for_key(
                 format!("active_incident.json: {e}"),
             )
         })?;
-        if a.dir.starts_with("incidents/") && !a.dir.contains("..") && !a.dir.contains('\\') {
+        if is_safe_incident_dir_rel(&a.dir) {
             let path = pdir.join(&a.dir).join("incident.json");
             if path.exists() {
                 return Ok(read_incident(&path)?.binding);
@@ -1931,7 +2492,11 @@ pub fn binding_for_src_for_key(
         }
     }
     let bank = BankCore::load(ctx, key, pilots_dir)?;
-    Ok(current_binding_for_core(&bank))
+    let cur = current_binding_for_core(&bank);
+    if let Some(recovered) = recover_active_incident_from_ledger(ctx, key, &cur)? {
+        return Ok(read_incident(&pdir.join(&recovered.dir).join("incident.json"))?.binding);
+    }
+    Ok(cur)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1994,42 +2559,6 @@ pub fn render_prompt_for_key(
     Ok(out)
 }
 
-fn load_retry_receipt_for_key(ctx: &Ctx, key: &PilotKey, path: &Path) -> SbResult<Receipt> {
-    let rdir = ctx.state.join(key.name()).join("receipts");
-    crate::fsx::check_no_reparse(path)?;
-    crate::fsx::check_no_reparse(&rdir)?;
-    let canon_dir = std::fs::canonicalize(&rdir)
-        .map_err(|_| SbError::new(ErrCode::ErrBadName, "no receipts dir"))?;
-    let canon = std::fs::canonicalize(path)
-        .map_err(|_| SbError::new(ErrCode::ErrBadName, "retry receipt not found"))?;
-    if !canon.starts_with(&canon_dir) || canon == canon_dir {
-        return Err(SbError::new(
-            ErrCode::ErrBadName,
-            "retry receipt must live under state/<p>/receipts/",
-        ));
-    }
-    crate::fsx::check_no_reparse(&canon)?;
-    let r: Receipt = serde_json::from_slice(&std::fs::read(&canon)?).map_err(|e| {
-        SbError::new(
-            ErrCode::ErrBadName,
-            format!("retry receipt is not receipt.v1: {e}"),
-        )
-    })?;
-    if r.schema != RECEIPT_SCHEMA || r.pilot != key.name() {
-        return Err(SbError::new(
-            ErrCode::ErrBadName,
-            "retry receipt schema/pilot mismatch",
-        ));
-    }
-    if r.verdict != Verdict::Rejected || r.error_code.is_none() {
-        return Err(SbError::new(
-            ErrCode::ErrBadName,
-            "retry receipt must be a REJECTED receipt with an error_code",
-        ));
-    }
-    Ok(r)
-}
-
 fn latest_witness_summary_for_key(ctx: &Ctx, key: &PilotKey) -> Option<WitnessSummary> {
     let rdir = ctx.state.join(key.name()).join("receipts");
     crate::fsx::check_no_reparse(&rdir).ok()?;
@@ -2068,15 +2597,33 @@ fn latest_witness_summary_for_key(ctx: &Ctx, key: &PilotKey) -> Option<WitnessSu
 }
 
 /// `stage` for any `PilotKey` (zero oracle calls: witness firewall reads raw hidden bytes via
-/// `witness::hidden_inputs_for_key` -> `pilot::load_hidden_inputs_only`).
+/// `witness::hidden_inputs_for_key` -> `pilot::load_hidden_inputs_only`). Bounds and parses
+/// `--retry-from` BEFORE acquiring pilot lock (A-S-04).
 pub fn stage_for_key(
     ctx: &Ctx,
     key: &PilotKey,
     pilots_dir: Option<&Path>,
     retry_from: Option<&Path>,
 ) -> SbResult<PathBuf> {
+    let pdir = ctx.state.join(key.name());
+    crate::fsx::check_no_reparse(&ctx.state)?;
+    crate::fsx::check_no_reparse(&pdir)?;
+    if !pdir.exists() || !pdir.is_dir() {
+        return Err(SbError::new(
+            ErrCode::ErrStateMissing,
+            format!(
+                "pilot {} is not initialized (missing state dir)",
+                key.name()
+            ),
+        ));
+    }
+    // A-S-04: bound & parse retry receipt BEFORE acquiring pilot lock.
+    let prepared = match retry_from {
+        Some(path) => Some(prepare_retry_receipt(ctx, key.name(), path)?),
+        None => None,
+    };
     let lock = crate::fsx::lock_key_existing(&ctx.state, key)?;
-    stage_for_key_locked(ctx, key, pilots_dir, &lock, retry_from)
+    stage_for_key_locked_with_prepared(ctx, key, pilots_dir, &lock, prepared.as_ref())
 }
 
 /// Single-lock `stage` helper for any `PilotKey` (`StateLock` or `KeyLock`).
@@ -2086,6 +2633,20 @@ pub fn stage_for_key_locked<L: PilotLockRef>(
     pilots_dir: Option<&Path>,
     lock: &L,
     retry_from: Option<&Path>,
+) -> SbResult<PathBuf> {
+    let prepared = match retry_from {
+        Some(path) => Some(prepare_retry_receipt(ctx, key.name(), path)?),
+        None => None,
+    };
+    stage_for_key_locked_with_prepared(ctx, key, pilots_dir, lock, prepared.as_ref())
+}
+
+fn stage_for_key_locked_with_prepared<L: PilotLockRef>(
+    ctx: &Ctx,
+    key: &PilotKey,
+    pilots_dir: Option<&Path>,
+    lock: &L,
+    prepared: Option<&PreparedRetryReceipt>,
 ) -> SbResult<PathBuf> {
     verify_lock_key(key, lock)?;
     let mut bank = BankCore::load_locked(ctx, key, pilots_dir, lock)?;
@@ -2105,14 +2666,25 @@ pub fn stage_for_key_locked<L: PilotLockRef>(
     }
     let binding = current_binding_for_core(&bank);
     let incident_id = incident_id_for_key(key, &binding);
-    let prior = match retry_from {
-        Some(path) => {
-            let r = load_retry_receipt_for_key(ctx, key, path)?;
-            verify_retry_receipt_binding(&r, &binding)?;
-            Some(r)
+    let prior = match prepared {
+        Some(prep) => {
+            verify_prepared_retry_under_lock(prep, &binding)?;
+            Some(prep.receipt.clone())
         }
         None => None,
     };
+    // A-S-01: recover missing/stale `active_incident.json` from committed stage ledger entry
+    // without minting a new incident directory or ledger entry.
+    let pstate = ctx.state.join(key.name());
+    if let Some(committed_ptr) = recover_active_incident_from_ledger(ctx, key, &binding)? {
+        let existing_ptr = read_active_incident_ptr_opt(&pstate)?;
+        if existing_ptr.as_ref() != Some(&committed_ptr)
+            && committed_incident_matches_prior(&pstate, &committed_ptr.dir, prior.as_ref())
+        {
+            write_active_incident_ptr(&pstate, &committed_ptr)?;
+            return Ok(pstate.join(&committed_ptr.dir));
+        }
+    }
     let spec = custom::load_spec_for_key(&ctx.root, key, pilots_dir)?;
     let pdir_src = custom::resolve_pilot_dir(&ctx.root, key, pilots_dir)?;
     let golden_path = pdir_src.join("golden.jsonl");
@@ -2377,6 +2949,11 @@ pub fn stage_for_key_locked<L: PilotLockRef>(
             "staged incident dir missing allowlist files",
         ));
     }
+    let manifest_sha = all
+        .iter()
+        .find(|(r, _)| r == "manifest.json")
+        .map(|(_, b)| crate::abi::sha256_hex(b))
+        .ok_or_else(|| SbError::new(ErrCode::ErrIo, "missing manifest.json bytes"))?;
     let entry = oracle::ledger_entry_for_key(
         &bank,
         "stage",
@@ -2386,7 +2963,7 @@ pub fn stage_for_key_locked<L: PilotLockRef>(
         None,
         None,
         None,
-        &format!("staged {incident_id} ({trigger})"),
+        &format!("staged {incident_id} ({trigger}) dir={dir_rel} manifest_sha={manifest_sha}"),
     )?;
     rename_dir_retry(&tmp_dir, &dir)?;
     tmp_guard.0 = None;
@@ -2398,9 +2975,7 @@ pub fn stage_for_key_locked<L: PilotLockRef>(
         incident_id: incident_id.clone(),
         dir: dir_rel,
     };
-    let ptr_bytes =
-        serde_json::to_vec_pretty(&ptr).map_err(|e| SbError::new(ErrCode::ErrIo, e.to_string()))?;
-    crate::fsx::atomic_write(&pstate.join("active_incident.json"), &ptr_bytes)?;
+    write_active_incident_ptr(&pstate, &ptr)?;
     Ok(dir)
 }
 
@@ -2413,8 +2988,24 @@ pub fn heal_for_key(
     seed: u64,
     policy: OraclePolicy,
 ) -> SbResult<Receipt> {
+    let (r, _head) = heal_for_key_with_head(ctx, key, pilots_dir, cand, seed, policy)?;
+    Ok(r)
+}
+
+/// `heal` for any `PilotKey` returning `(Receipt, KeyHead)` where `KeyHead` is captured atomically
+/// under the pilot lock after commit (A-S-03: callers never need an unlocked post-promote reload).
+pub fn heal_for_key_with_head(
+    ctx: &Ctx,
+    key: &PilotKey,
+    pilots_dir: Option<&Path>,
+    cand: Candidate,
+    seed: u64,
+    policy: OraclePolicy,
+) -> SbResult<(Receipt, KeyHead)> {
     let lock = crate::fsx::lock_key_existing(&ctx.state, key)?;
-    heal_for_key_locked(ctx, key, pilots_dir, &lock, cand, seed, policy)
+    let (r, _rel, head) =
+        heal_for_key_locked_with_rel_and_head(ctx, key, pilots_dir, &lock, cand, seed, policy)?;
+    Ok((r, head))
 }
 
 /// Single-lock `heal` helper for any `PilotKey`.
@@ -2427,7 +3018,8 @@ pub fn heal_for_key_locked<L: PilotLockRef>(
     seed: u64,
     policy: OraclePolicy,
 ) -> SbResult<Receipt> {
-    let (r, _rel) = heal_for_key_locked_with_rel(ctx, key, pilots_dir, lock, cand, seed, policy)?;
+    let (r, _rel, _head) =
+        heal_for_key_locked_with_rel_and_head(ctx, key, pilots_dir, lock, cand, seed, policy)?;
     Ok(r)
 }
 
@@ -2442,6 +3034,22 @@ pub fn heal_for_key_locked_with_rel<L: PilotLockRef>(
     seed: u64,
     policy: OraclePolicy,
 ) -> SbResult<(Receipt, String)> {
+    let (r, rel, _head) =
+        heal_for_key_locked_with_rel_and_head(ctx, key, pilots_dir, lock, cand, seed, policy)?;
+    Ok((r, rel))
+}
+
+/// Single-lock `heal` core for any `PilotKey` returning `(Receipt, receipt_rel_path, KeyHead)`
+/// pinned to the committed head captured under the lock (A-S-03).
+pub fn heal_for_key_locked_with_rel_and_head<L: PilotLockRef>(
+    ctx: &Ctx,
+    key: &PilotKey,
+    pilots_dir: Option<&Path>,
+    lock: &L,
+    cand: Candidate,
+    seed: u64,
+    policy: OraclePolicy,
+) -> SbResult<(Receipt, String, KeyHead)> {
     verify_lock_key(key, lock)?;
     let mut bank = BankCore::load_locked(ctx, key, pilots_dir, lock)?;
     let hv = oracle::head_view_for_core(&bank);
@@ -2484,7 +3092,7 @@ pub fn heal_for_key_locked_with_rel<L: PilotLockRef>(
                   rc: &mut KeyReceiptCtx,
                   f: Failure,
                   regression: Option<RegressionDelta>|
-     -> SbResult<(Receipt, String)> {
+     -> SbResult<(Receipt, String, KeyHead)> {
         let consumed = f.gate().map(|g| g >= 1).unwrap_or(false);
         if consumed {
             rc.attempts_remaining = MAX_ATTEMPTS.saturating_sub(attempt);
@@ -2512,7 +3120,8 @@ pub fn heal_for_key_locked_with_rel<L: PilotLockRef>(
             &detail,
         )?;
         bank.record(ctx, lock, entry)?;
-        Ok((r, rel))
+        let committed_head = bank.head().clone();
+        Ok((r, rel, committed_head))
     };
 
     let build = match oracle::compile_candidate(ctx, &cand.src) {
@@ -2582,6 +3191,7 @@ pub fn heal_for_key_locked_with_rel<L: PilotLockRef>(
     rc4.attempts_remaining = MAX_ATTEMPTS.saturating_sub(attempt);
     let g4 =
         oracle::run_g4_for_key_with(ctx, &mut bank, lock, pilots_dir, seed, Some(&rc4), policy)?;
+    let g4_rec = g4_recovery_required(new_gen, &g4);
     let reg = Some(delta(&base_failing, &[]));
     let receipt = match g4.receipt {
         Some(mut r) => {
@@ -2590,6 +3200,20 @@ pub fn heal_for_key_locked_with_rel<L: PilotLockRef>(
             r.attempts_remaining = MAX_ATTEMPTS.saturating_sub(attempt);
             r.binding = rc.binding.clone();
             r.regression_delta = reg;
+            if let Some(rec) = g4_rec {
+                let _ = oracle::write_receipt_for_key(ctx, key, &r);
+                return Err(SbError::new(
+                    rec.cause_code,
+                    format!(
+                        "RECOVERY_REQUIRED(gen={}, phase={}, active_sha={}): swap_active succeeded to gen {}, G4 failed and recovery is required ({}); reconcile state before retrying",
+                        rec.target_gen,
+                        rec.phase,
+                        rec.active_wasm_sha256,
+                        rec.target_gen,
+                        rec.detail
+                    ),
+                ));
+            }
             r
         }
         None => {
@@ -2628,7 +3252,8 @@ pub fn heal_for_key_locked_with_rel<L: PilotLockRef>(
         }
     };
     let rel = oracle::write_receipt_for_key(ctx, key, &receipt)?;
-    Ok((receipt, rel))
+    let committed_head = bank.head().clone();
+    Ok((receipt, rel, committed_head))
 }
 
 /// Single-lock UNSAT/SPEC_CONFLICT saver for any `PilotKey`.
@@ -2668,14 +3293,19 @@ pub fn save_unsat_for_key_locked<L: PilotLockRef>(
     let mut dir_rel = format!("incidents/{}", incident_dir_name(binding));
     let ptr = pstate.join("active_incident.json");
     crate::fsx::check_no_reparse(&ptr)?;
+    let mut matched_ptr = false;
     if ptr.exists()
         && let Ok(a) = serde_json::from_slice::<ActiveIncident>(&std::fs::read(&ptr)?)
         && a.incident_id == cur_id
-        && a.dir.starts_with("incidents/")
-        && !a.dir.contains("..")
-        && !a.dir.contains('\\')
+        && is_safe_incident_dir_rel(&a.dir)
     {
         dir_rel = a.dir;
+        matched_ptr = true;
+    }
+    if !matched_ptr && let Some(recovered) = recover_active_incident_from_ledger(ctx, key, binding)?
+    {
+        write_active_incident_ptr(&pstate, &recovered)?;
+        dir_rel = recovered.dir;
     }
     let dir = pstate.join(&dir_rel);
     ensure_dir(&dir)?;
@@ -2698,9 +3328,23 @@ pub fn heal_from_dot_for_key(
     seed: u64,
     policy: OraclePolicy,
 ) -> SbResult<Receipt> {
+    let (r, _head) = heal_from_dot_for_key_with_head(ctx, key, pilots_dir, reply, seed, policy)?;
+    Ok(r)
+}
+
+/// `heal --from-dot` for any `PilotKey` returning `(Receipt, KeyHead)` captured under the lock
+/// (A-S-03).
+pub fn heal_from_dot_for_key_with_head(
+    ctx: &Ctx,
+    key: &PilotKey,
+    pilots_dir: Option<&Path>,
+    reply: &str,
+    seed: u64,
+    policy: OraclePolicy,
+) -> SbResult<(Receipt, KeyHead)> {
     let parsed = parse_reply_full(reply)?;
     match parsed.body {
-        ReplyBody::Candidate(src) => heal_for_key(
+        ReplyBody::Candidate(src) => heal_for_key_with_head(
             ctx,
             key,
             pilots_dir,
@@ -2754,6 +3398,15 @@ pub fn restage_after_for_key_locked<L: PilotLockRef>(
     verify_lock_key(key, lock)?;
     if r.verdict != Verdict::Rejected || !matches!(r.stage.as_str(), "g1" | "g2" | "g3" | "g4") {
         return Ok(None);
+    }
+    if r.stage == "g4" && !r.bank_active_unchanged {
+        return Err(SbError::new(
+            ErrCode::ErrTampered,
+            format!(
+                "RECOVERY_REQUIRED(gen={}): refusing silent retry after unrecovered post-swap G4 failure",
+                r.binding.base_gen.saturating_add(1)
+            ),
+        ));
     }
     let bank = BankCore::load_locked(ctx, key, pilots_dir, lock)?;
     if oracle::head_view_for_core(&bank).attempts_used >= MAX_ATTEMPTS {

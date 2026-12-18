@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# SpecBank v0.2.0 — Multi-stage container image (Ubuntu 24.04 + LLVM Clang 20 / LLD 20 + Python 3 + Node.js 24)
+# SpecBank v0.2.1 — Multi-stage container image (Ubuntu 24.04 + LLVM Clang 20 / LLD 20 + Python 3 + Node.js 24)
 #
 # Targets:
 #   - runtime (default): Minimal non-root image with compiled `specbank`, `libspecbank_ffi.so`,
@@ -8,16 +8,16 @@
 #                        used by `.devcontainer/devcontainer.json` for VS Code / GitHub Codespaces.
 #
 # Quick usage:
-#   docker build -t specbank:0.2.0 .
-#   docker run --rm specbank:0.2.0 --version
+#   docker build -t specbank:0.2.1 .
+#   docker run --rm specbank:0.2.1 --version
 #
 #   # Disposable smoke run (--rm with no volume discards state on exit):
-#   docker run --rm specbank:0.2.0 --json init ru-price-normalizer --from good
+#   docker run --rm specbank:0.2.1 --json init ru-price-normalizer --from good
 #
 #   # Persistent state across runs using one named volume (owned by runtime UID 1000):
-#   docker run --rm -v specbank-state:/opt/specbank/state specbank:0.2.0 \
+#   docker run --rm -v specbank-state:/opt/specbank/state specbank:0.2.1 \
 #     --state /opt/specbank/state --json init ru-price-normalizer --from good
-#   docker run --rm -v specbank-state:/opt/specbank/state specbank:0.2.0 \
+#   docker run --rm -v specbank-state:/opt/specbank/state specbank:0.2.1 \
 #     --state /opt/specbank/state --json status
 
 # ------------------------------------------------------------------------------
@@ -167,7 +167,7 @@ RUN mkdir -p /build && chown specbank:specbank /build
 USER specbank
 WORKDIR /build
 
-COPY --chown=specbank:specbank Cargo.toml Cargo.lock LICENSE THIRD_PARTY_NOTICES.md README.md ./
+COPY --chown=specbank:specbank Cargo.toml Cargo.lock build.rs LICENSE THIRD_PARTY_NOTICES.md README.md ./
 COPY --chown=specbank:specbank crates ./crates
 COPY --chown=specbank:specbank src ./src
 COPY --chown=specbank:specbank include ./include
@@ -195,7 +195,7 @@ LABEL org.opencontainers.image.title="SpecBank" \
       org.opencontainers.image.url="https://github.com/Vladimir-Human/spec-bank" \
       org.opencontainers.image.source="https://github.com/Vladimir-Human/spec-bank" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="0.2.0"
+      org.opencontainers.image.version="0.2.1"
 
 # Create non-root user `specbank` and writable state/workspace directories; keep /opt/specbank payload root-owned
 RUN set -eux; \

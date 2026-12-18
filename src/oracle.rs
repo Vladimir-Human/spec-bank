@@ -728,7 +728,19 @@ pub fn public_vectors(ctx: &Ctx, p: PilotId) -> SbResult<Vec<Vector>> {
     let pp = promoted_path(ctx, p);
     crate::fsx::check_no_reparse(&pp)?;
     if pp.exists() {
-        v.extend(pilot::load_vectors(&pp)?);
+        let mut seen: std::collections::HashSet<String> = v.iter().map(|x| x.id.clone()).collect();
+        for pv in pilot::load_vectors(&pp)? {
+            if !seen.insert(pv.id.clone()) {
+                return Err(SbError::new(
+                    ErrCode::ErrIo,
+                    format!(
+                        "duplicate vector id {:?} across golden.jsonl and promoted.jsonl",
+                        pv.id
+                    ),
+                ));
+            }
+            v.push(pv);
+        }
     }
     Ok(v)
 }
@@ -1435,6 +1447,15 @@ pub fn run_g4_with(
                 marks.g4 = GateMark::Fail;
                 stats["g4"]["pass"] = json!(false);
                 stats["ledger_error"] = json!({ "code": e.code.as_str(), "detail": e.detail });
+                stats["recovery_required"] = json!({
+                    "required": true,
+                    "state": "RECOVERY_REQUIRED",
+                    "target_gen": hv.head_gen,
+                    "phase": "canary_pass_commit",
+                    "active_wasm_sha256": cand_sha,
+                    "cause_code": e.code.as_str(),
+                    "detail": e.detail,
+                });
             }
             GateReport {
                 marks,
@@ -1453,6 +1474,7 @@ pub fn run_g4_with(
             receipt.diagnostic = one_line(&format!("pending rollback | {orig_diag}"));
             let detail = format!("G4 failed: {}", f.code.as_str());
             let mut notes: Vec<String> = Vec::new();
+            let mut recovery_cause: Option<(ErrCode, &'static str, String)> = None;
             let rel = match write_receipt(ctx, p, &receipt) {
                 Ok(r) => Some(r),
                 Err(e) => {
@@ -1474,11 +1496,13 @@ pub fn run_g4_with(
             .and_then(|e| bank.record(ctx, lock, e))
             {
                 notes.push(format!("canary_fail ledger: {}", e.code.as_str()));
+                recovery_cause = Some((e.code, "canary_fail_commit", e.detail));
             }
             match bank.rollback(ctx, lock, Actor::Host, &detail) {
                 Ok(g) => notes.push(format!("auto-rollback to gen {g}")),
                 Err(e) => {
                     notes.push(format!("rollback failed: {}", e.code.as_str()));
+                    recovery_cause = Some((e.code, "rollback_failed", e.detail));
                     if let Err(se) = bank.set_status(ctx, lock, crate::bank::Status::Degraded) {
                         notes.push(format!("set_status failed: {}", se.code.as_str()));
                     }
@@ -1486,9 +1510,30 @@ pub fn run_g4_with(
             }
             let now_active = bank.active().sha256().to_string();
             receipt.bank_active_unchanged = standby_sha.as_deref() == Some(now_active.as_str());
-            receipt.bank_active_sha256 = now_active;
+            receipt.bank_active_sha256 = now_active.clone();
             receipt.diagnostic = one_line(&format!("{} | {}", notes.join("; "), orig_diag));
             let mut stats = json!({ "g4": { "pass": false, "k": k_done, "gen": hv.head_gen } });
+            if let Some((rc_code, phase, rc_detail)) = recovery_cause {
+                stats["recovery_required"] = json!({
+                    "required": true,
+                    "state": "RECOVERY_REQUIRED",
+                    "target_gen": hv.head_gen,
+                    "phase": phase,
+                    "active_wasm_sha256": now_active,
+                    "cause_code": rc_code.as_str(),
+                    "detail": rc_detail,
+                });
+            } else if !receipt.bank_active_unchanged {
+                stats["recovery_required"] = json!({
+                    "required": true,
+                    "state": "RECOVERY_REQUIRED",
+                    "target_gen": hv.head_gen,
+                    "phase": "post_swap_unrecovered",
+                    "active_wasm_sha256": now_active,
+                    "cause_code": ErrCode::ErrTampered.as_str(),
+                    "detail": "active bank was not restored to prior standby after G4 failure",
+                });
+            }
             if let Err(we) = write_receipt(ctx, p, &receipt) {
                 // W6R2-S4-02: Never unlink the committed pending receipt referenced by
                 // `canary_fail`; atomic_write left the last durable receipt intact on disk.
@@ -2172,7 +2217,19 @@ pub fn public_vectors_for_key(
     let pp = crate::bank::promoted_path_for_key(ctx, key);
     crate::fsx::check_no_reparse(&pp)?;
     if pp.exists() {
-        v.extend(pilot::load_vectors(&pp)?);
+        let mut seen: std::collections::HashSet<String> = v.iter().map(|x| x.id.clone()).collect();
+        for pv in pilot::load_vectors(&pp)? {
+            if !seen.insert(pv.id.clone()) {
+                return Err(SbError::new(
+                    ErrCode::ErrIo,
+                    format!(
+                        "duplicate vector id {:?} across golden.jsonl and promoted.jsonl",
+                        pv.id
+                    ),
+                ));
+            }
+            v.push(pv);
+        }
     }
     Ok(v)
 }
@@ -2828,7 +2885,10 @@ pub fn run_g4_for_key_with<L: PilotLockRef>(
 
     let abort_infra = |bank: &mut BankCore, err: SbError, tag: &str| -> SbError {
         // Infrastructure / oracle failure post-swap: NEVER pass, NEVER quarantine candidate;
-        // safely revert to previous verified bank or record a replayable oracle_degrade under lock.
+        // safely revert to previous verified bank or record a replayable oracle_degrade under lock
+        // with typed RECOVERY_REQUIRED(gen=...) (A-S-02).
+        let target_gen = bank.head().r#gen;
+        let active_sha = bank.active().sha256().to_string();
         let reason = format!("{tag}: {}", err.detail);
         match bank.rollback(ctx, lock, Actor::Host, &reason) {
             Ok(_) => err,
@@ -2836,11 +2896,18 @@ pub fn run_g4_for_key_with<L: PilotLockRef>(
                 let degrade_reason =
                     format!("{reason} (rollback failed: {})", rb_err.code.as_str());
                 match bank.record_oracle_degrade(ctx, lock, &degrade_reason) {
-                    Ok(()) => err,
+                    Ok(()) => SbError::new(
+                        err.code,
+                        format!(
+                            "RECOVERY_REQUIRED(gen={target_gen}, phase=oracle_rollback_failed, active_sha={active_sha}): {} (rollback failed: {})",
+                            err.detail,
+                            rb_err.code.as_str()
+                        ),
+                    ),
                     Err(deg_err) => SbError::new(
                         err.code,
                         format!(
-                            "{}; rollback failed ({}: {}); oracle_degrade failed ({}: {})",
+                            "RECOVERY_REQUIRED(gen={target_gen}, phase=oracle_degrade_failed, active_sha={active_sha}): {}; rollback failed ({}: {}); oracle_degrade failed ({}: {})",
                             err.detail,
                             rb_err.code.as_str(),
                             rb_err.detail,
@@ -3025,8 +3092,8 @@ pub fn run_g4_for_key_with<L: PilotLockRef>(
                 SbError::new(
                     e.code,
                     format!(
-                        "swap_active succeeded to gen {}, but canary_pass ledger append failed ({}); reconcile state before retrying",
-                        hv.head_gen, e.detail
+                        "RECOVERY_REQUIRED(gen={}, phase=canary_pass_commit, active_sha={}): swap_active succeeded to gen {}, but canary_pass ledger append failed ({}); reconcile state before retrying",
+                        hv.head_gen, cand_sha, hv.head_gen, e.detail
                     ),
                 )
             })?;
@@ -3047,6 +3114,7 @@ pub fn run_g4_for_key_with<L: PilotLockRef>(
             receipt.diagnostic = one_line(&format!("pending rollback | {orig_diag}"));
             let detail = format!("G4 failed: {}", f.code.as_str());
             let mut notes: Vec<String> = Vec::new();
+            let mut recovery_cause: Option<(ErrCode, &'static str, String)> = None;
             let rel = match write_receipt_for_key(ctx, &key, &receipt) {
                 Ok(r) => Some(r),
                 Err(e) => {
@@ -3068,11 +3136,13 @@ pub fn run_g4_for_key_with<L: PilotLockRef>(
             .and_then(|e| bank.record(ctx, lock, e))
             {
                 notes.push(format!("canary_fail ledger: {}", e.code.as_str()));
+                recovery_cause = Some((e.code, "canary_fail_commit", e.detail));
             }
             match bank.rollback(ctx, lock, Actor::Host, &detail) {
                 Ok(g) => notes.push(format!("auto-rollback to gen {g}")),
                 Err(e) => {
                     notes.push(format!("rollback failed: {}", e.code.as_str()));
+                    recovery_cause = Some((e.code, "rollback_failed", e.detail));
                     if let Err(se) = bank.set_status(ctx, lock, crate::bank::Status::Degraded) {
                         notes.push(format!("set_status failed: {}", se.code.as_str()));
                     }
@@ -3080,7 +3150,7 @@ pub fn run_g4_for_key_with<L: PilotLockRef>(
             }
             let now_active = bank.active().sha256().to_string();
             receipt.bank_active_unchanged = standby_sha.as_deref() == Some(now_active.as_str());
-            receipt.bank_active_sha256 = now_active;
+            receipt.bank_active_sha256 = now_active.clone();
             receipt.diagnostic = one_line(&format!("{} | {}", notes.join("; "), orig_diag));
             if let Err(we) = write_receipt_for_key(ctx, &key, &receipt) {
                 // W6R2-S4-02: Never unlink the committed pending receipt referenced by
@@ -3088,16 +3158,40 @@ pub fn run_g4_for_key_with<L: PilotLockRef>(
                 return Err(SbError::new(
                     we.code,
                     format!(
-                        "G4 finalized ({}) but persisting final receipt failed (kept durable pending receipt): {}",
+                        "RECOVERY_REQUIRED(gen={}, phase=final_receipt_write, active_sha={}): G4 finalized ({}) but persisting final receipt failed (kept durable pending receipt): {}",
+                        hv.head_gen,
+                        now_active,
                         notes.join("; "),
                         we.detail
                     ),
                 ));
             }
+            let mut stats = json!({ "g4": { "pass": false, "k": k_done, "gen": hv.head_gen } });
+            if let Some((rc_code, phase, rc_detail)) = recovery_cause {
+                stats["recovery_required"] = json!({
+                    "required": true,
+                    "state": "RECOVERY_REQUIRED",
+                    "target_gen": hv.head_gen,
+                    "phase": phase,
+                    "active_wasm_sha256": now_active,
+                    "cause_code": rc_code.as_str(),
+                    "detail": rc_detail,
+                });
+            } else if !receipt.bank_active_unchanged {
+                stats["recovery_required"] = json!({
+                    "required": true,
+                    "state": "RECOVERY_REQUIRED",
+                    "target_gen": hv.head_gen,
+                    "phase": "post_swap_unrecovered",
+                    "active_wasm_sha256": now_active,
+                    "cause_code": ErrCode::ErrTampered.as_str(),
+                    "detail": "active bank was not restored to prior standby after G4 failure",
+                });
+            }
             Ok(GateReport {
                 marks,
                 receipt: Some(receipt),
-                stats: json!({ "g4": { "pass": false, "k": k_done, "gen": hv.head_gen } }),
+                stats,
             })
         }
     }

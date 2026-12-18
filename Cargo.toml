@@ -4,7 +4,7 @@ default-members = [".", "crates/specbank-ffi"]
 
 [package]
 name = "specbank"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.97.0"
 description = "Fail-closed dual-bank WebAssembly sandbox for deterministic freestanding C99 slots with verification gates and C/Python/Node embedding"

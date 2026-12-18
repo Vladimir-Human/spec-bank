@@ -22,9 +22,9 @@
 
 Выберите один из трёх стартовых путей:
 
-- Готовый архив релиза для Windows x64 и Linux x64 скачивается со страницы [релиза v0.2.0](https://github.com/Vladimir-Human/spec-bank/releases/tag/v0.2.0). Перед распаковкой сверьте `SHA256SUMS.txt` либо запустите локальный установщик с жёсткой проверкой SHA-256: `./scripts/install.sh --version v0.2.0` на Linux x64 (ставит в `~/.local/specbank`, без root) или `.\scripts\install.ps1 -Version v0.2.0` на Windows x64 (ставит в `%LOCALAPPDATA%\specbank`, без прав администратора).
+- Готовый архив релиза для Windows x64 и Linux x64 скачивается со страницы [релиза v0.2.1](https://github.com/Vladimir-Human/spec-bank/releases/tag/v0.2.1). Перед распаковкой сверьте `SHA256SUMS.txt` либо запустите локальный установщик с жёсткой проверкой SHA-256: `./scripts/install.sh --version v0.2.1` на Linux x64 (ставит в `~/.local/specbank`, без root) или `.\scripts\install.ps1 -Version v0.2.1` на Windows x64 (ставит в `%LOCALAPPDATA%\specbank`, без прав администратора).
 - Сборка из исходников требует Rust `>= 1.97.0` (`edition = "2024"`, минимальная версия для `wasmtime 51.0.1`). Запустите `cargo build --release --workspace --locked`, и в `target/release/` соберутся и бинарник `specbank`, и разделяемая библиотека `specbank_ffi`.
-- В образе Docker уже есть LLVM `clang-20`, `lld-20`, Python 3 и Node 24: выполните `docker build -t specbank:0.2.0 .` и `docker run --rm specbank:0.2.0 --version`. Рядом лежит готовый [Dev Container](.devcontainer/devcontainer.json).
+- В образе Docker уже есть LLVM `clang-20`, `lld-20`, Python 3 и Node 24: выполните `docker build -t specbank:0.2.1 .` и `docker run --rm specbank:0.2.1 --version`. Рядом лежит готовый [Dev Container](.devcontainer/devcontainer.json).
 
 Вызовы уже инициализированного банка работают без компилятора C. Операциям, которые компилируют слоты (`init`, `build`, `heal`, C-тесты атак), нужен upstream LLVM `clang >= 20` с парным `wasm-ld` из `lld`, а не Apple Clang. Если автопоиск не находит компилятор, передайте абсолютный путь через переменную `SPECBANK_CLANG`.
 
@@ -104,7 +104,7 @@ Write-Output "Bank A, generation, and active digest unchanged."
 
 Что вы увидите в выводе:
 
-- `specbank --version` выводит `specbank 0.2.0`.
+- `specbank --version` выводит `specbank 0.2.1`.
 - `eval` печатает `ru-price-normalizer [gen=1 bank=A mode=F ...] ok (48 B)` и `"price_kop":29990` (в старых терминалах без ввода UTF-8 передайте `--hex 3239392e393020e282bd`).
 - `attack ... mem_grow` завершается с кодом `1`, кодом ошибки `ERR_WASM_OPCODE_FORBIDDEN` и флагом `bank_active_unchanged=true` (код `4` означает отсутствие LLVM, а не сработавшую защиту).
 - Строки `before` и `after` у `status` совпадают целиком (`gen=1 active=A status=Healthy active_sha=...`). В `status --json` поля `head.active`, `head.gen` и `head.banks.A.wasm_sha256` не меняются, а `head.ledger_seq` растёт (`2 -> 3`), фиксируя отклонённую атаку в `ledger.jsonl`.
@@ -262,8 +262,8 @@ SpecBank считает автора кандидатского C99 недове
 
 | Платформа | Готовый архив | Покрытие в CI |
 |---|---|---|
-| Windows x64 | `specbank-v0.2.0-x86_64-pc-windows-msvc.zip` | Обязательно |
-| Linux x64 | `specbank-v0.2.0-x86_64-unknown-linux-gnu.tar.gz` | Обязательно |
+| Windows x64 | `specbank-v0.2.1-x86_64-pc-windows-msvc.zip` | Обязательно |
+| Linux x64 | `specbank-v0.2.1-x86_64-unknown-linux-gnu.tar.gz` | Обязательно |
 | macOS | Сборка из исходников (Rust `>= 1.97.0` + Homebrew LLVM `>= 20`) | В CI не тестируется |
 
 ## Как собирался проект
@@ -277,4 +277,4 @@ SpecBank считает автора кандидатского C99 недове
 - [Замеры и воспроизводимая методика](docs/benchmarks.md)
 - [Задача на проектирование: какой парсер ответит следующим?](challenges/01-which-bank.md) · [План развития](ROADMAP.md)
 - [Опциональный цикл слепой починки (`stage` / `ingest-dot` / `dot-harness`)](docs/integrations/dot-self-healing.md)
-- [История изменений](CHANGELOG.md) · [Заметки к релизу v0.2.0](docs/releases/RELEASE_NOTES_v0.2.0.md) · [Политика безопасности](SECURITY.md) · [Руководство для контрибьюторов](CONTRIBUTING.md) · [Сторонние лицензии](THIRD_PARTY_NOTICES.md) · [Лицензия MIT](LICENSE)
+- [История изменений](CHANGELOG.md) · [Заметки к релизу v0.2.1](docs/releases/RELEASE_NOTES_v0.2.1.md) · [Политика безопасности](SECURITY.md) · [Руководство для контрибьюторов](CONTRIBUTING.md) · [Сторонние лицензии](THIRD_PARTY_NOTICES.md) · [Лицензия MIT](LICENSE)

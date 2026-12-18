@@ -1238,6 +1238,16 @@ pub fn doctor_status(
 
         match Bank::load_readonly(ctx, &key, pilots_dir) {
             Ok(rb) => {
+                // A-S-01: when active_incident.json is absent after a committed stage ledger
+                // entry, derive the active incident pointer read-only from the verified ledger.
+                let active_inc = match active_inc {
+                    Some(a) => Some(a),
+                    None => doctor::recover_active_incident_from_ledger(
+                        ctx,
+                        &key,
+                        &doctor::current_binding_for_head(&rb.head),
+                    )?,
+                };
                 let status_str = serde_json::to_value(rb.head.status)
                     .ok()
                     .and_then(|v| v.as_str().map(|s| s.to_string()))

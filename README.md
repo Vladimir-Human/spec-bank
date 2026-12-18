@@ -22,11 +22,11 @@ No install, 60 seconds: Bank A is live, Bank B passes G0–G3 and is promoted, t
 
 Pick one of three starting paths:
 
-- **Prebuilt release archive (Windows x64 / Linux x64):** download from the [v0.2.0 release](https://github.com/Vladimir-Human/spec-bank/releases/tag/v0.2.0) and verify `SHA256SUMS.txt` before unpacking, or run the fail-closed SHA-256 installer script from this repo:
-  - Linux x64: `./scripts/install.sh --version v0.2.0` (installs to `~/.local/specbank`, no root required)
-  - Windows x64: `.\scripts\install.ps1 -Version v0.2.0` (installs to `%LOCALAPPDATA%\specbank`, no admin required)
+- **Prebuilt release archive (Windows x64 / Linux x64):** download from the [v0.2.1 release](https://github.com/Vladimir-Human/spec-bank/releases/tag/v0.2.1) and verify `SHA256SUMS.txt` before unpacking, or run the fail-closed SHA-256 installer script from this repo:
+  - Linux x64: `./scripts/install.sh --version v0.2.1` (installs to `~/.local/specbank`, no root required)
+  - Windows x64: `.\scripts\install.ps1 -Version v0.2.1` (installs to `%LOCALAPPDATA%\specbank`, no admin required)
 - **Build from source:** requires **Rust `>= 1.97.0`** (`edition = "2024"`, `wasmtime 51.0.1` MSRV). Run `cargo build --release --workspace --locked`. Both `specbank` and the `specbank_ffi` shared library land in `target/release/`.
-- **Docker (includes LLVM `clang-20` + `lld-20`, Python 3, Node 24):** run `docker build -t specbank:0.2.0 .` and `docker run --rm specbank:0.2.0 --version`. A ready [Dev Container](.devcontainer/devcontainer.json) is also included.
+- **Docker (includes LLVM `clang-20` + `lld-20`, Python 3, Node 24):** run `docker build -t specbank:0.2.1 .` and `docker run --rm specbank:0.2.1 --version`. A ready [Dev Container](.devcontainer/devcontainer.json) is also included.
 
 **Compiler prerequisite for C99 compilation:** evaluating an already-initialized bank requires no C compiler. Operations that compile C99 slots (`init`, `build`, `heal`, C attack fixtures) require upstream **LLVM `clang >= 20`** with a matching sibling `wasm-ld` (`lld`), not Apple Clang. Set `SPECBANK_CLANG` to the absolute path of `clang` if auto-discovery misses it.
 
@@ -104,7 +104,7 @@ Write-Output "Bank A, generation, and active digest unchanged."
 
 What you should see:
 
-- `specbank --version` prints `specbank 0.2.0`.
+- `specbank --version` prints `specbank 0.2.1`.
 - `eval` prints `ru-price-normalizer [gen=1 bank=A mode=F ...] ok (48 B)` with `"price_kop":29990` (use `--hex 3239392e393020e282bd` on legacy terminals without UTF-8 input).
 - `attack ... mem_grow` exits **`1`** with `ERR_WASM_OPCODE_FORBIDDEN` and `bank_active_unchanged=true` (an exit code of `4` means LLVM is missing, not a valid rejection).
 - `before` and `after` `status` lines match identically (`gen=1 active=A status=Healthy active_sha=...`). In `status --json`, `head.active`, `head.gen`, and `head.banks.A.wasm_sha256` remain unchanged while `head.ledger_seq` advances (`2 -> 3`) to log the rejected attack in `ledger.jsonl`.
@@ -258,8 +258,8 @@ The localhost HTTP server is optional and is **never started** by `specbank eval
 
 | Platform | Prebuilt archive | CI coverage |
 |---|---|---|
-| Windows x64 | `specbank-v0.2.0-x86_64-pc-windows-msvc.zip` | Required |
-| Linux x64 | `specbank-v0.2.0-x86_64-unknown-linux-gnu.tar.gz` | Required |
+| Windows x64 | `specbank-v0.2.1-x86_64-pc-windows-msvc.zip` | Required |
+| Linux x64 | `specbank-v0.2.1-x86_64-unknown-linux-gnu.tar.gz` | Required |
 | macOS | Source build (Rust `>= 1.97.0` + Homebrew LLVM `>= 20`) | Untested in CI |
 
 ## How this was built
@@ -273,4 +273,4 @@ AI assistants helped draft parts of the implementation, tests, and documentation
 - [Benchmarks & Reproducible Methodology](docs/benchmarks.md)
 - [Design Quiz: Which Parser Answers Next?](challenges/01-which-bank.md) · [Roadmap](ROADMAP.md)
 - [Optional Blind-Repair Workflow (`stage` / `ingest-dot` / `dot-harness`)](docs/integrations/dot-self-healing.md)
-- [Changelog](CHANGELOG.md) · [Release Notes v0.2.0](docs/releases/RELEASE_NOTES_v0.2.0.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
+- [Changelog](CHANGELOG.md) · [Release Notes v0.2.1](docs/releases/RELEASE_NOTES_v0.2.1.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)

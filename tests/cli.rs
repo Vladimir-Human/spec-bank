@@ -26,7 +26,12 @@
 // cli_v2_new_scaffold_and_custom_pilot_lifecycle: v2 `new`, `--pilots-dir`, `--allow-external-oracle`, custom lifecycle.
 // cli_v2_serve_stdio_binary_ndjson_and_usage: v2 `serve --stdio` usage, read-only NDJSON, binary EOF exit.
 // cli_v2_ingest_dot_doctor_status_and_ui_dot_inbox: v2 `doctor-status`, `ingest-dot` keep/dedup/move/watch, `ui --dot-inbox`.
-// cli_v2_code_hash_lockstep_with_verify_mjs: v2 exact `code_hash` lockstep across Rust CLI & verify.mjs incl. Phase 2 dirs.
+// cli_v2_code_hash_lockstep_with_verify_mjs: v2 exact `code_hash` lockstep across Rust CLI & verify.mjs incl. build.rs & provenance.
+// cli_v2_find_repo_root_from_external_cwd: Cargo target/{release,debug} exe discovers repo root from external CWD without --root.
+// cli_sb_p1_7_no_cwd_autodiscovery_and_duplicate_root_rejected: SB-P1-7 CWD non-poisoning, strict root signature, duplicate --root exit 2.
+// cli_as06_as12_verify_build_provenance_and_scratch_state_guards: A-S-06 compiled-binary provenance mismatch & A-S-12 scratch state guards.
+// cli_as06_verify_installed_archive_bundle_source_tree_present_false: A-S-06 binary-only release bundle verify --quick with source_tree_present=false & strict fail-closed once src/ or Cargo.toml exists.
+// cli_as03_heal_returns_lock_pinned_head_matching_receipt: A-S-03 heal ACCEPTED returns lock-pinned head matching committed receipt.
 // END_MODULE_MAP
 
 use std::fs;
@@ -1836,10 +1841,29 @@ fn cli_v2_code_hash_lockstep_with_verify_mjs() {
         &["--seed", "0000000000001337", "verify", "--quick", "--json"],
     );
     assert_eq!(v.code, 0, "stdout={} stderr={}", v.stdout, v.stderr);
-    let cli_hash = v.json()["code_hash"]
+    let vj = v.json();
+    let cli_hash = vj["code_hash"].as_str().expect("code_hash").to_string();
+    let built_sha = vj["built_source_sha256"]
         .as_str()
-        .expect("code_hash")
+        .expect("built_source_sha256")
         .to_string();
+    let disk_sha = vj["disk_source_sha256"]
+        .as_str()
+        .expect("disk_source_sha256")
+        .to_string();
+    let binary_sha = vj["binary_sha256"]
+        .as_str()
+        .expect("binary_sha256")
+        .to_string();
+    assert_eq!(vj["source_tree_present"], true);
+    assert_eq!(built_sha.len(), 64);
+    assert_eq!(built_sha, disk_sha);
+    assert!(built_sha.starts_with(&cli_hash));
+    assert_eq!(
+        binary_sha,
+        specbank::abi::sha256_hex(&fs::read(sb_bin()).expect("read sb_bin")),
+        "A-S-06: binary_sha256 must match compiled specbank binary"
+    );
 
     let verify_path = repo_root().join("verify.mjs");
     let script = r#"
@@ -1850,11 +1874,47 @@ import { pathToFileURL } from 'node:url';
 const m = await import(pathToFileURL(process.env.VERIFY_MJS_PATH).href);
 const root = process.env.REPO_ROOT;
 const files = m.normativeCodeFiles(root);
+assert.ok(files.includes('build.rs'), 'A-S-06: build.rs must be in normativeCodeFiles');
 for (const prefix of ['crates/', 'sdk/', 'integrations/', 'custom-pilots/']) {
   assert.ok(files.some((f) => f.startsWith(prefix)), 'missing Phase 2 prefix in normativeCodeFiles: ' + prefix);
 }
-const { codeHash } = m.computeCodeHash(root);
+const { codeHash, fullSha256 } = m.computeCodeHash(root);
 assert.equal(codeHash, process.env.CLI_HASH, 'verify.mjs and specbank CLI code_hash drifted');
+assert.equal(fullSha256, process.env.CLI_BUILT_SHA, 'A-S-06: verify.mjs fullSha256 must equal built_source_sha256');
+const okEv = {
+  schema: 'specbank.evidence.v1',
+  code_hash: codeHash,
+  source_tree_present: true,
+  built_source_sha256: fullSha256,
+  disk_source_sha256: fullSha256,
+  binary_sha256: process.env.CLI_BIN_SHA,
+  pilots: { 'ru-price-normalizer': { gates: {} }, 'ru-text-hygiene': { gates: {} }, 'swm-frame-codec': { gates: {} } },
+};
+assert.equal(
+  m.canPublishEvidence(okEv, { hashBefore: codeHash, hashLocked: codeHash, fullHashBefore: fullSha256, fullHashLocked: fullSha256, binarySha256: process.env.CLI_BIN_SHA, midRunEdit: false, wantQuick: false }),
+  true,
+  'valid provenance evidence must be publishable'
+);
+assert.equal(
+  m.canPublishEvidence({ ...okEv, source_tree_present: false }, { hashBefore: codeHash, hashLocked: codeHash, fullHashBefore: fullSha256, fullHashLocked: fullSha256, binarySha256: process.env.CLI_BIN_SHA, midRunEdit: false, wantQuick: false }),
+  false,
+  'A-S-06: source_tree_present=false must block publishing'
+);
+assert.equal(
+  m.canPublishEvidence(okEv, { hashBefore: codeHash, hashLocked: codeHash, fullHashBefore: fullSha256, fullHashLocked: '1'.repeat(64), binarySha256: process.env.CLI_BIN_SHA, midRunEdit: false, wantQuick: false }),
+  false,
+  'A-S-06: fullHashLocked drift must block publishing'
+);
+assert.equal(
+  m.canPublishEvidence({ ...okEv, built_source_sha256: '0'.repeat(64) }, { hashBefore: codeHash, hashLocked: codeHash, fullHashBefore: fullSha256, fullHashLocked: fullSha256, binarySha256: process.env.CLI_BIN_SHA, midRunEdit: false, wantQuick: false }),
+  false,
+  'A-S-06: mismatched built_source_sha256 must block publishing'
+);
+assert.equal(
+  m.canPublishEvidence({ ...okEv, binary_sha256: 'f'.repeat(64) }, { hashBefore: codeHash, hashLocked: codeHash, fullHashBefore: fullSha256, fullHashLocked: fullSha256, binarySha256: process.env.CLI_BIN_SHA, midRunEdit: false, wantQuick: false }),
+  false,
+  'A-S-06: mismatched binary_sha256 must block publishing'
+);
 
 // V2-S5-03: utf8Cmp matches Rust UTF-8 byte order (non-BMP U+1F380 F0... > BMP U+FF21 EF...), unlike UTF-16 code units
 assert.ok(m.utf8Cmp('\u{1F380}', '\u{FF21}') > 0, 'utf8Cmp must sort non-BMP after U+FF21 like Rust UTF-8');
@@ -1973,6 +2033,8 @@ console.log('LOCKSTEP_OK:' + codeHash);
         .env("VERIFY_MJS_PATH", &verify_path)
         .env("REPO_ROOT", repo_root())
         .env("CLI_HASH", &cli_hash)
+        .env("CLI_BUILT_SHA", &built_sha)
+        .env("CLI_BIN_SHA", &binary_sha)
         .output()
         .expect("run node code_hash lockstep check");
     assert!(
@@ -1982,4 +2044,383 @@ console.log('LOCKSTEP_OK:' + codeHash);
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("LOCKSTEP_OK:"));
+}
+
+#[test]
+fn cli_v2_find_repo_root_from_external_cwd() {
+    let ext_cwd = TempState::new("ext-cwd");
+    let mut cmd = Command::new(sb_bin());
+    cmd.current_dir(ext_cwd.path())
+        .args(["doctor-status", "--json"]);
+    let res = run_cmd_bounded(
+        cmd,
+        std::time::Duration::from_secs(30),
+        "doctor-status from external CWD without --root",
+    );
+    assert_eq!(
+        res.code, 0,
+        "specbank doctor-status --json must auto-discover repo root from external CWD without --root; stdout={} stderr={}",
+        res.stdout, res.stderr
+    );
+    let j = res.json();
+    assert_eq!(j["ok"], true);
+    assert!(
+        j["pilots"]
+            .as_array()
+            .map(|a| a.len() >= 3)
+            .unwrap_or(false),
+        "expected >=3 built-in pilots in doctor-status JSON: {j}"
+    );
+}
+
+#[test]
+fn cli_sb_p1_7_no_cwd_autodiscovery_and_duplicate_root_rejected() {
+    let tmp = TempState::new("sb-p1-7");
+    let fake_cwd = tmp.path().join("unrelated-rust-proj");
+    fs::create_dir_all(fake_cwd.join("pilots")).unwrap();
+    fs::write(
+        fake_cwd.join("Cargo.toml"),
+        "[package]\nname = \"unrelated-game\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let state = tmp.path().join("state");
+
+    // 1) Unrelated Cargo.toml + empty pilots/ in CWD must NEVER poison root discovery:
+    //    binary resolves canonical current_exe() ancestor and initializes cleanly.
+    let mut init_cmd = Command::new(sb_bin());
+    init_cmd
+        .current_dir(&fake_cwd)
+        .arg("--state")
+        .arg(&state)
+        .args(["init", "ru-price-normalizer", "--from", "good", "--json"]);
+    let init_res = run_cmd_bounded(
+        init_cmd,
+        std::time::Duration::from_secs(60),
+        "init from unrelated Rust project CWD",
+    );
+    assert_eq!(
+        init_res.code, 0,
+        "SB-P1-7: unrelated CWD Cargo.toml+pilots/ must not hijack root; stdout={} stderr={}",
+        init_res.stdout, init_res.stderr
+    );
+    assert_eq!(init_res.json()["ok"], true);
+
+    // 2) Duplicate --root rejected with exit 2 ERR_USAGE
+    let root = repo_root();
+    let mut dup_cmd = Command::new(sb_bin());
+    dup_cmd
+        .arg("--root")
+        .arg(&root)
+        .arg("--root")
+        .arg(&root)
+        .args(["status", "--json"]);
+    let dup_res = run_cmd_bounded(
+        dup_cmd,
+        std::time::Duration::from_secs(30),
+        "duplicate --root",
+    );
+    assert_eq!(
+        dup_res.code, 2,
+        "SB-P1-7: duplicate --root must exit 2; stdout={} stderr={}",
+        dup_res.stdout, dup_res.stderr
+    );
+    assert_eq!(dup_res.json()["error_code"], "ERR_USAGE");
+
+    // 3) Explicit --root pointing to fake Rust project rejected with exit 2 ERR_USAGE
+    let mut bad_root_cmd = Command::new(sb_bin());
+    bad_root_cmd
+        .arg("--root")
+        .arg(&fake_cwd)
+        .args(["status", "--json"]);
+    let bad_root_res = run_cmd_bounded(
+        bad_root_cmd,
+        std::time::Duration::from_secs(30),
+        "fake --root",
+    );
+    assert_eq!(
+        bad_root_res.code, 2,
+        "SB-P1-7: fake --root must fail strict root check exit 2; stdout={} stderr={}",
+        bad_root_res.stdout, bad_root_res.stderr
+    );
+    assert_eq!(bad_root_res.json()["error_code"], "ERR_USAGE");
+}
+
+#[test]
+fn cli_as06_as12_verify_build_provenance_and_scratch_state_guards() {
+    let tmp = TempState::new("as06-as12");
+    let root = repo_root();
+
+    // 1) A-S-12: verify refuses non-empty --state dir with exit 2 ERR_USAGE BEFORE touching it
+    let non_empty = tmp.path().join("non-empty-state");
+    fs::create_dir_all(&non_empty).unwrap();
+    let sentinel = non_empty.join("keep.txt");
+    fs::write(&sentinel, b"do-not-touch").unwrap();
+    let res_ne = run_sb(&non_empty, &["verify", "--quick", "--json"]);
+    assert_eq!(
+        res_ne.code, 2,
+        "A-S-12: non-empty --state must exit 2; stdout={} stderr={}",
+        res_ne.stdout, res_ne.stderr
+    );
+    assert_eq!(res_ne.json()["error_code"], "ERR_USAGE");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"do-not-touch");
+    assert_eq!(fs::read_dir(&non_empty).unwrap().count(), 1);
+
+    // 2) A-S-12: verify refuses live <root>/state path even when empty/nonexistent
+    let live_state = root.join("state");
+    let res_live = run_sb(&live_state, &["verify", "--quick", "--json"]);
+    assert_eq!(
+        res_live.code, 2,
+        "A-S-12: <root>/state must exit 2; stdout={} stderr={}",
+        res_live.stdout, res_live.stderr
+    );
+    assert_eq!(res_live.json()["error_code"], "ERR_USAGE");
+
+    // 3) A-S-06: modified normative source on disk mismatches compiled BUILT_SOURCE_SHA256 ->
+    //    exit 3 ERR_TAMPERED with BUILD_SOURCE_MISMATCH before running gates or writing evidence.
+    let repo_copy = tmp.path().join("stale-repo-copy");
+    copy_tree_filtered(&root, &repo_copy);
+    let style = repo_copy.join("web/style.css");
+    let mut css = fs::read_to_string(&style).expect("read copied style.css");
+    css.push_str("\n/* a-s-06-stale-binary-redcheck */\n");
+    fs::write(&style, css).expect("mutate copied style.css");
+    let fresh_state = tmp.path().join("fresh-vstate");
+    let mut stale_cmd = Command::new(sb_bin());
+    stale_cmd
+        .arg("--root")
+        .arg(&repo_copy)
+        .arg("--state")
+        .arg(&fresh_state)
+        .env_remove("SPECBANK_NO_WRITE_EVIDENCE")
+        .args(["verify", "--quick", "--json"]);
+    let res_stale = run_cmd_bounded(
+        stale_cmd,
+        std::time::Duration::from_secs(30),
+        "verify with stale compiled binary",
+    );
+    assert_eq!(
+        res_stale.code, 3,
+        "A-S-06: stale binary vs modified source must exit 3; stdout={} stderr={}",
+        res_stale.stdout, res_stale.stderr
+    );
+    let sj = res_stale.json();
+    assert_eq!(sj["error_code"], "ERR_TAMPERED");
+    assert!(
+        sj["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BUILD_SOURCE_MISMATCH"),
+        "A-S-06 detail must contain BUILD_SOURCE_MISMATCH: {sj}"
+    );
+    assert!(
+        !repo_copy.join(".grace/evidence/evidence.json").exists(),
+        "A-S-06: stale verify must NEVER write evidence.json"
+    );
+    assert!(
+        !fresh_state.exists(),
+        "A-S-06: stale verify must fail before creating scratch state"
+    );
+}
+
+#[test]
+fn cli_as06_verify_installed_archive_bundle_source_tree_present_false() {
+    let tmp = TempState::new("as06-installed-archive");
+    let root = repo_root();
+    let bundle = tmp.path().join("specbank-installed-bundle");
+    let exe_name = if cfg!(windows) {
+        "specbank.exe"
+    } else {
+        "specbank"
+    };
+
+    // Assemble a binary-only release archive layout (NO Cargo.toml, src/, build.rs, .grace/, etc.).
+    fs::create_dir_all(bundle.join("bin")).unwrap();
+    fs::create_dir_all(bundle.join("include")).unwrap();
+    fs::copy(sb_bin(), bundle.join("bin").join(exe_name)).unwrap();
+    fs::copy(
+        root.join("include/slot_abi.h"),
+        bundle.join("include/slot_abi.h"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("include/specbank_embed.h"),
+        bundle.join("include/specbank_embed.h"),
+    )
+    .unwrap();
+    copy_tree_filtered(&root.join("pilots"), &bundle.join("pilots"));
+    copy_tree_filtered(&root.join("fixtures"), &bundle.join("fixtures"));
+    copy_tree_filtered(&root.join("sdk"), &bundle.join("sdk"));
+    fs::copy(root.join("LICENSE"), bundle.join("LICENSE")).unwrap();
+    fs::copy(
+        root.join("THIRD_PARTY_NOTICES.md"),
+        bundle.join("THIRD_PARTY_NOTICES.md"),
+    )
+    .unwrap();
+    fs::copy(root.join("README.md"), bundle.join("README.md")).unwrap();
+
+    let outside_cwd = tmp.path().join("outside-cwd");
+    fs::create_dir_all(&outside_cwd).unwrap();
+    let vstate = tmp.path().join("verify-state");
+    let bundle_bin = bundle.join("bin").join(exe_name);
+
+    // 1) Binary-only release archive passes `verify --quick --json` with source_tree_present=false
+    //    and reports authentic built_source_sha256 != disk_source_sha256 without writing .grace/.
+    let mut cmd = Command::new(&bundle_bin);
+    cmd.current_dir(&outside_cwd)
+        .arg("--state")
+        .arg(&vstate)
+        .env_remove("SPECBANK_NO_WRITE_EVIDENCE")
+        .args(["--seed", "0000000000001337", "verify", "--quick", "--json"]);
+    let res = run_cmd_bounded(
+        cmd,
+        std::time::Duration::from_secs(120),
+        "installed archive verify --quick",
+    );
+    assert_eq!(
+        res.code, 0,
+        "installed release bundle verify --quick must pass; stdout={} stderr={}",
+        res.stdout, res.stderr
+    );
+    let j = res.json();
+    assert_eq!(j["verdict"], "PASS");
+    assert_eq!(
+        j["source_tree_present"], false,
+        "installed bundle must explicitly report source_tree_present=false: {j}"
+    );
+    let built_sha = j["built_source_sha256"]
+        .as_str()
+        .expect("built_source_sha256");
+    let disk_sha = j["disk_source_sha256"]
+        .as_str()
+        .expect("disk_source_sha256");
+    assert_eq!(built_sha.len(), 64);
+    assert_eq!(disk_sha.len(), 64);
+    assert_ne!(
+        built_sha, disk_sha,
+        "installed bundle must never fake built_source_sha256 == disk_source_sha256"
+    );
+    assert_eq!(
+        j["binary_sha256"].as_str().unwrap_or(""),
+        specbank::abi::sha256_hex(&fs::read(&bundle_bin).expect("read bundle bin"))
+    );
+    assert!(
+        !bundle.join(".grace").exists(),
+        "installed bundle verify must never create .grace/"
+    );
+
+    // 2) Adding `src/` activates strict A-S-06 source freshness enforcement -> exit 3 BUILD_SOURCE_MISMATCH.
+    fs::create_dir_all(bundle.join("src")).unwrap();
+    let vstate_src = tmp.path().join("verify-state-src");
+    let mut cmd_src = Command::new(&bundle_bin);
+    cmd_src
+        .current_dir(&outside_cwd)
+        .arg("--state")
+        .arg(&vstate_src)
+        .args(["verify", "--quick", "--json"]);
+    let res_src = run_cmd_bounded(
+        cmd_src,
+        std::time::Duration::from_secs(30),
+        "installed archive with src/ triggers BUILD_SOURCE_MISMATCH",
+    );
+    assert_eq!(
+        res_src.code, 3,
+        "presence of src/ must strictly enforce A-S-06; stdout={} stderr={}",
+        res_src.stdout, res_src.stderr
+    );
+    assert_eq!(res_src.json()["error_code"], "ERR_TAMPERED");
+    assert!(
+        res_src.json()["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BUILD_SOURCE_MISMATCH")
+    );
+    fs::remove_dir_all(bundle.join("src")).unwrap();
+
+    // 3) Adding `Cargo.toml` also activates strict A-S-06 enforcement -> exit 3 BUILD_SOURCE_MISMATCH.
+    fs::write(
+        bundle.join("Cargo.toml"),
+        "[package]\nname = \"specbank\"\nversion = \"0.2.1\"\n",
+    )
+    .unwrap();
+    let vstate_toml = tmp.path().join("verify-state-toml");
+    let mut cmd_toml = Command::new(&bundle_bin);
+    cmd_toml
+        .current_dir(&outside_cwd)
+        .arg("--state")
+        .arg(&vstate_toml)
+        .args(["verify", "--quick", "--json"]);
+    let res_toml = run_cmd_bounded(
+        cmd_toml,
+        std::time::Duration::from_secs(30),
+        "installed archive with Cargo.toml triggers BUILD_SOURCE_MISMATCH",
+    );
+    assert_eq!(
+        res_toml.code, 3,
+        "presence of Cargo.toml must strictly enforce A-S-06; stdout={} stderr={}",
+        res_toml.stdout, res_toml.stderr
+    );
+    assert_eq!(res_toml.json()["error_code"], "ERR_TAMPERED");
+    assert!(
+        res_toml.json()["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BUILD_SOURCE_MISMATCH")
+    );
+}
+
+#[test]
+fn cli_as03_heal_returns_lock_pinned_head_matching_receipt() {
+    let tmp = TempState::new("as03-heal-head");
+    let state = tmp.path().join("state");
+    let init = run_sb(
+        &state,
+        &[
+            "--seed",
+            "000000000000a503",
+            "init",
+            "ru-price-normalizer",
+            "--from",
+            "faulty",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        init.code, 0,
+        "stdout={} stderr={}",
+        init.stdout, init.stderr
+    );
+    let stg = run_sb(&state, &["stage", "ru-price-normalizer", "--json"]);
+    assert_eq!(stg.code, 0, "stdout={} stderr={}", stg.stdout, stg.stderr);
+
+    let good_src = repo_root().join("pilots/ru-price-normalizer/slot.c");
+    let heal = run_sb(
+        &state,
+        &[
+            "--seed",
+            "000000000000a503",
+            "heal",
+            "ru-price-normalizer",
+            "--src",
+            good_src.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(
+        heal.code, 0,
+        "stdout={} stderr={}",
+        heal.stdout, heal.stderr
+    );
+    let hj = heal.json();
+    assert_eq!(hj["ok"], true);
+    assert_eq!(hj["receipt"]["verdict"], "ACCEPTED");
+    let base_gen = hj["receipt"]["binding"]["base_gen"].as_u64().unwrap();
+    assert_eq!(
+        hj["head"]["gen"].as_u64().unwrap(),
+        base_gen + 1,
+        "A-S-03: lock-pinned head.gen must equal receipt base_gen + 1"
+    );
+    let active_pos = hj["head"]["active"].as_str().unwrap();
+    assert_eq!(
+        hj["head"]["banks"][active_pos]["wasm_sha256"], hj["receipt"]["bank_active_sha256"],
+        "A-S-03: lock-pinned head active sha must match committed receipt"
+    );
 }
