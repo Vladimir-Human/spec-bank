@@ -1070,3 +1070,154 @@ impl SlotRuntime {
     }
 }
 // END_BLOCK_SLOT_RUNTIME
+
+#[cfg(test)]
+mod sbq1_tests {
+    use super::{
+        MAX_BATCH_IN, MAX_BATCH_ITEMS, SB_RC_BAD_FORMAT, SB_RC_LIMIT, map_sb_error_rc, parse_sbq1,
+    };
+    use crate::error::ErrCode;
+    use crate::oracle::SplitMix64;
+
+    /// Independent reference SBQ1 frame encoder (SPEC-V2.md §2.3):
+    /// 16-byte LE header (`b"SBQ1"`, flags: u32, count: u32, reserved: u32)
+    /// followed by `count` items of `(len: u32 LE, payload[len])`.
+    fn encode_sbq1_ref(flags: u32, reserved: u32, items: &[&[u8]]) -> Vec<u8> {
+        let total = 16usize + items.iter().map(|s| 4 + s.len()).sum::<usize>();
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(b"SBQ1");
+        buf.extend_from_slice(&flags.to_le_bytes());
+        buf.extend_from_slice(&(items.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&reserved.to_le_bytes());
+        for item in items {
+            buf.extend_from_slice(&(item.len() as u32).to_le_bytes());
+            buf.extend_from_slice(item);
+        }
+        buf
+    }
+
+    #[test]
+    fn parse_sbq1_roundtrip_and_malformed_rejection() {
+        // 1. Valid round-trips: single empty item, multiple empty items, binary/NUL/UTF-8 payloads.
+        let fixed_cases: Vec<Vec<&[u8]>> = vec![
+            vec![b""],
+            vec![b"", b"", b""],
+            vec![b"299.90 \xe2\x82\xbd", b"", b"\x00\xff\x01\xfe", b"hello"],
+        ];
+        for items in &fixed_cases {
+            let frame = encode_sbq1_ref(0, 0, items);
+            let parsed = parse_sbq1(&frame).expect("valid SBQ1 frame must parse");
+            assert_eq!(parsed.len(), items.len());
+            for (got, want) in parsed.iter().zip(items.iter()) {
+                assert_eq!(got, want);
+            }
+            // Every strict prefix of a valid frame must be rejected without panicking.
+            for cut in 0..frame.len() {
+                let err = parse_sbq1(&frame[..cut]).expect_err("truncated SBQ1 must fail");
+                assert_eq!(err.code, ErrCode::ErrDotReplyMalformed);
+                assert_eq!(map_sb_error_rc(&err), SB_RC_BAD_FORMAT);
+            }
+            // Any trailing byte(s) must be rejected without panicking.
+            for extra in [&[0u8][..], &[0u8, 0, 0, 0][..], b"trail"] {
+                let mut bad = frame.clone();
+                bad.extend_from_slice(extra);
+                let err = parse_sbq1(&bad).expect_err("trailing SBQ1 bytes must fail");
+                assert_eq!(err.code, ErrCode::ErrDotReplyMalformed);
+                assert_eq!(map_sb_error_rc(&err), SB_RC_BAD_FORMAT);
+            }
+        }
+
+        // 2. Deterministic SplitMix64 round-trip batches (varying counts and binary item lengths).
+        let mut rng = SplitMix64(0x5342_5131_5445_5354);
+        for _ in 0..64 {
+            let count = (rng.next_u64() % 16) as usize + 1;
+            let mut owned: Vec<Vec<u8>> = Vec::with_capacity(count);
+            for _ in 0..count {
+                let len = (rng.next_u64() % 65) as usize;
+                let mut item = vec![0u8; len];
+                for b in &mut item {
+                    *b = (rng.next_u64() & 0xff) as u8;
+                }
+                owned.push(item);
+            }
+            let refs: Vec<&[u8]> = owned.iter().map(|v| v.as_slice()).collect();
+            let frame = encode_sbq1_ref(0, 0, &refs);
+            let parsed = parse_sbq1(&frame).expect("seeded SBQ1 frame must parse");
+            assert_eq!(parsed, refs);
+        }
+
+        // 3. Exact cap boundaries: MAX_BATCH_ITEMS (4096) and MAX_BATCH_IN (16 MiB).
+        let max_items: Vec<&[u8]> = vec![b""; MAX_BATCH_ITEMS];
+        let max_count_frame = encode_sbq1_ref(0, 0, &max_items);
+        let parsed_max_count = parse_sbq1(&max_count_frame).expect("MAX_BATCH_ITEMS must pass");
+        assert_eq!(parsed_max_count.len(), MAX_BATCH_ITEMS);
+        assert!(parsed_max_count.iter().all(|s| s.is_empty()));
+
+        let over_items: Vec<&[u8]> = vec![b""; MAX_BATCH_ITEMS + 1];
+        let over_count_frame = encode_sbq1_ref(0, 0, &over_items);
+        let err = parse_sbq1(&over_count_frame).expect_err("MAX_BATCH_ITEMS + 1 must fail");
+        assert_eq!(err.code, ErrCode::ErrInputTooLarge);
+        assert_eq!(map_sb_error_rc(&err), SB_RC_LIMIT);
+
+        let exact_payload = vec![0x42u8; MAX_BATCH_IN - 20];
+        let exact_bytes_frame = encode_sbq1_ref(0, 0, &[exact_payload.as_slice()]);
+        assert_eq!(exact_bytes_frame.len(), MAX_BATCH_IN);
+        let parsed_exact = parse_sbq1(&exact_bytes_frame).expect("exact MAX_BATCH_IN must pass");
+        assert_eq!(parsed_exact.len(), 1);
+        assert_eq!(parsed_exact[0].len(), exact_payload.len());
+
+        let mut over_bytes_frame = exact_bytes_frame;
+        over_bytes_frame.push(0);
+        assert_eq!(over_bytes_frame.len(), MAX_BATCH_IN + 1);
+        let err = parse_sbq1(&over_bytes_frame).expect_err("MAX_BATCH_IN + 1 must fail");
+        assert_eq!(err.code, ErrCode::ErrInputTooLarge);
+        assert_eq!(map_sb_error_rc(&err), SB_RC_LIMIT);
+
+        // 4. Malformed header & overflow rejection without panic.
+        // Empty & short headers (< 16 bytes)
+        for len in 0..16usize {
+            let err = parse_sbq1(&vec![0u8; len]).expect_err("short header must fail");
+            assert_eq!(err.code, ErrCode::ErrDotReplyMalformed);
+            assert_eq!(map_sb_error_rc(&err), SB_RC_BAD_FORMAT);
+        }
+
+        // Bad magic
+        for magic in [b"SBQ2", b"SBR1", b"sbq1", b"\0\0\0\0"] {
+            let mut bad = encode_sbq1_ref(0, 0, &[b"x"]);
+            bad[0..4].copy_from_slice(magic);
+            let err = parse_sbq1(&bad).expect_err("bad magic must fail");
+            assert_eq!(err.code, ErrCode::ErrDotReplyMalformed);
+            assert_eq!(map_sb_error_rc(&err), SB_RC_BAD_FORMAT);
+        }
+
+        // Non-zero flags / reserved
+        let bad_flags = encode_sbq1_ref(1, 0, &[b"x"]);
+        assert_eq!(
+            parse_sbq1(&bad_flags).unwrap_err().code,
+            ErrCode::ErrDotReplyMalformed
+        );
+        let bad_reserved = encode_sbq1_ref(0, 1, &[b"x"]);
+        assert_eq!(
+            parse_sbq1(&bad_reserved).unwrap_err().code,
+            ErrCode::ErrDotReplyMalformed
+        );
+
+        // Zero item count
+        let zero_count = encode_sbq1_ref(0, 0, &[]);
+        assert_eq!(
+            parse_sbq1(&zero_count).unwrap_err().code,
+            ErrCode::ErrDotReplyMalformed
+        );
+
+        // Huge u32::MAX item length (checked_add / bounds guard without panic)
+        let mut huge_len = Vec::new();
+        huge_len.extend_from_slice(b"SBQ1");
+        huge_len.extend_from_slice(&0u32.to_le_bytes());
+        huge_len.extend_from_slice(&1u32.to_le_bytes());
+        huge_len.extend_from_slice(&0u32.to_le_bytes());
+        huge_len.extend_from_slice(&u32::MAX.to_le_bytes());
+        let err = parse_sbq1(&huge_len).expect_err("u32::MAX item_len must fail");
+        assert_eq!(err.code, ErrCode::ErrDotReplyMalformed);
+        assert_eq!(map_sb_error_rc(&err), SB_RC_BAD_FORMAT);
+    }
+}

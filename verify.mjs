@@ -6,7 +6,8 @@
 //   + test run, Python ctypes SDK suite, Node IPC SDK suite, custom pilot & integrations suite,
 //   `specbank verify --json`, Node v24 V8 second-engine WASM parity over golden + promoted + witness
 //   vectors, 3-impl Rust/Python/Node golden agreement, optional --ui Playwright E2E, read-only --ci
-//   mode (reusing prebuilt release binaries + temp-dir evidence roundtrip with zero .grace/evidence
+//   mode (reusing prebuilt release binaries + explicit FFI binary SHA-256 / provenance binding or
+//   explicit `unchecked` FFI provenance + temp-dir evidence roundtrip with zero .grace/evidence
 //   mutations), and atomic publication of evidence.json, latest.json, history.jsonl, runtime.log.
 // DEPENDS: Node v24 built-ins (child_process, crypto, fs, os, path, url, WebAssembly);
 //   cargo, python, node, target/release/specbank(.exe), target/release/specbank_ffi(.dll/.so/.dylib).
@@ -28,6 +29,7 @@
 // checkWebNoInnerHtml: Static grep asserting zero innerHTML/outerHTML/insertAdjacentHTML/document.write/eval/new Function in web/.
 // sanitizeVerdictDetail, formatRuntimeVerdict, parseRuntimeLog, appendRuntimeVerdicts: Single-line verified runtime verdict serializer, parser, and torn-tail-safe appender.
 // traceGrace, traceGraceStatic, appendHistory: Fail-closed GRACE invariant/requirement rollup (live & read-only CI static symbol verification) and true append-only history writer.
+// parseVerifyCliArgs, loadFfiProvenanceFile, verifyFfiProvenance: Explicit FFI native library digest/provenance binding (never self-hashing consumer DLL as expected; `unchecked` in --ci without binding).
 // main, isMain: End-to-end orchestrator writing evidence.json, latest.json, history.jsonl, runtime.log (or isolated temp dir under --ci) and exiting 0 iff ok.
 // END_MODULE_MAP
 
@@ -891,8 +893,8 @@ function parseSingleTargetOutput(file, stdout, stderr) {
 
 function runAllCargoTests() {
   const targets = [
-    { file: 'src/lib.rs', args: ['test', '--locked', '--release', '--target-dir', TARGET_DIR, '--lib'] },
-    { file: 'src/main.rs', args: ['test', '--locked', '--release', '--target-dir', TARGET_DIR, '--bin', 'specbank'] },
+    { file: 'src/lib.rs', args: ['test', '--locked', '--release', '--target-dir', TARGET_DIR, '-p', 'specbank', '--lib'] },
+    { file: 'src/main.rs', args: ['test', '--locked', '--release', '--target-dir', TARGET_DIR, '-p', 'specbank', '--bin', 'specbank'] },
     { file: 'crates/specbank-ffi/src/lib.rs', args: ['test', '--locked', '--release', '--target-dir', TARGET_DIR, '-p', 'specbank-ffi', '--lib'] },
   ];
   const testsDir = join(ROOT, 'tests');
@@ -1079,6 +1081,242 @@ function runScriptSuite(file, cmd, scriptArgs, passLineRe, sentinelRe) {
   };
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+function normalizeSha256Hex(v) {
+  if (typeof v !== 'string' || !SHA256_HEX_RE.test(v)) return null;
+  return v.toLowerCase();
+}
+
+function hashFileSha256(filePath) {
+  const st = lstatAllowNotFound(filePath);
+  if (st === null || st.isSymbolicLink() || !st.isFile()) return null;
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+export function parseVerifyCliArgs(args) {
+  let wantJson = false;
+  let wantUi = false;
+  let wantQuick = false;
+  let wantCi = false;
+  let wantHelp = false;
+  let expectedFfiSha256 = null;
+  let ffiProvenancePath = null;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === '--json') wantJson = true;
+    else if (a === '--ui') wantUi = true;
+    else if (a === '--quick') wantQuick = true;
+    else if (a === '--ci') wantCi = true;
+    else if (a === '-h' || a === '--help') wantHelp = true;
+    else if (a === '--expected-ffi-sha256' || a.startsWith('--expected-ffi-sha256=')) {
+      if (expectedFfiSha256 !== null) {
+        return { error: 'Duplicate --expected-ffi-sha256 argument' };
+      }
+      const raw = a.startsWith('--expected-ffi-sha256=')
+        ? a.slice('--expected-ffi-sha256='.length)
+        : args[++i];
+      const norm = normalizeSha256Hex(raw);
+      if (!norm) {
+        return { error: '--expected-ffi-sha256 requires a 64-character hex SHA-256 digest' };
+      }
+      expectedFfiSha256 = norm;
+    } else if (a === '--ffi-provenance' || a.startsWith('--ffi-provenance=')) {
+      if (ffiProvenancePath !== null) {
+        return { error: 'Duplicate --ffi-provenance argument' };
+      }
+      const raw = a.startsWith('--ffi-provenance=')
+        ? a.slice('--ffi-provenance='.length)
+        : args[++i];
+      if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return { error: '--ffi-provenance requires a non-empty file path' };
+      }
+      ffiProvenancePath = raw;
+    } else {
+      return { error: `Unknown argument: ${a}` };
+    }
+  }
+  if (wantCi && wantQuick) {
+    return { error: 'Cannot combine --ci with --quick; CI requires full gate verification' };
+  }
+  return {
+    error: null,
+    wantJson,
+    wantUi,
+    wantQuick,
+    wantCi,
+    wantHelp,
+    expectedFfiSha256,
+    ffiProvenancePath,
+  };
+}
+
+export function loadFfiProvenanceFile(filePath) {
+  if (!existsSync(filePath)) {
+    return { ok: false, provenance: null, error: `FFI provenance file not found: ${filePath}` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    return { ok: false, provenance: null, error: `invalid FFI provenance JSON: ${err.message}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, provenance: null, error: 'FFI provenance JSON must be an object' };
+  }
+  const sourceSha256 = normalizeSha256Hex(parsed.sourceSha256);
+  const ffiBinarySha256 = normalizeSha256Hex(parsed.ffiBinarySha256);
+  const target = typeof parsed.target === 'string' && parsed.target.trim().length > 0 && parsed.target.length <= 128
+    ? parsed.target.trim()
+    : null;
+  const profile = parsed.profile === undefined || parsed.profile === null
+    ? null
+    : (typeof parsed.profile === 'string' && parsed.profile.trim().length > 0 ? parsed.profile.trim() : '');
+  const binarySha256 = parsed.binarySha256 === undefined || parsed.binarySha256 === null
+    ? null
+    : normalizeSha256Hex(parsed.binarySha256);
+
+  if (!sourceSha256) {
+    return { ok: false, provenance: null, error: 'FFI provenance missing valid 64-hex sourceSha256' };
+  }
+  if (!ffiBinarySha256) {
+    return { ok: false, provenance: null, error: 'FFI provenance missing valid 64-hex ffiBinarySha256' };
+  }
+  if (!target) {
+    return { ok: false, provenance: null, error: 'FFI provenance missing non-empty target' };
+  }
+  if (profile === '') {
+    return { ok: false, provenance: null, error: 'FFI provenance profile must be a non-empty string when present' };
+  }
+  if (parsed.binarySha256 !== undefined && parsed.binarySha256 !== null && !binarySha256) {
+    return { ok: false, provenance: null, error: 'FFI provenance binarySha256 must be a valid 64-hex digest when present' };
+  }
+  return {
+    ok: true,
+    provenance: { sourceSha256, target, profile, binarySha256, ffiBinarySha256 },
+    error: null,
+  };
+}
+
+export function verifyFfiProvenance({
+  mode,
+  actualBeforeSha256,
+  actualAfterSha256,
+  builtSha256 = null,
+  expectedSha256 = null,
+  provenance = null,
+  provenanceError = null,
+  fullSourceSha256Before,
+  fullSourceSha256After,
+  cliBinarySha256 = null,
+}) {
+  const notes = [];
+  const normBefore = normalizeSha256Hex(actualBeforeSha256);
+  const normAfter = normalizeSha256Hex(actualAfterSha256);
+  const normBuilt = builtSha256 === null ? null : normalizeSha256Hex(builtSha256);
+  const normExpected = expectedSha256 === null ? null : normalizeSha256Hex(expectedSha256);
+  const hasExplicitExpected = expectedSha256 !== null;
+  const hasProvenance = provenance !== null || provenanceError !== null;
+
+  const bindingParts = [];
+  if (mode === 'local') bindingParts.push('local-build');
+  if (hasExplicitExpected) bindingParts.push('expected-sha256');
+  if (hasProvenance) bindingParts.push('provenance-json');
+  const binding = bindingParts.length > 0 ? bindingParts.join('+') : 'none';
+
+  if (hasExplicitExpected && !normExpected) {
+    notes.push('FFI provenance: --expected-ffi-sha256 is not a valid 64-hex SHA-256 digest');
+  }
+  if (provenanceError) {
+    notes.push(`FFI provenance: ${provenanceError}`);
+  }
+  if (!normBefore) {
+    notes.push('FFI provenance: native FFI library missing or unreadable before verification');
+  } else if (!normAfter) {
+    notes.push('FFI provenance: native FFI library missing or unreadable at final check');
+  } else if (normBefore !== normAfter) {
+    notes.push(`FFI provenance: mid-run FFI library change detected (before=${normBefore} after=${normAfter})`);
+  }
+
+  if (mode === 'local') {
+    if (!normBuilt) {
+      notes.push('FFI provenance: freshly built FFI library SHA-256 was not captured before tests');
+    } else if (normBefore && normBuilt !== normBefore) {
+      notes.push(`FFI provenance: FFI library changed after build (built=${normBuilt} observed=${normBefore})`);
+    } else if (normAfter && normBuilt !== normAfter) {
+      notes.push(`FFI provenance: FFI library changed before publication (built=${normBuilt} locked=${normAfter})`);
+    }
+  }
+
+  let provExpected = null;
+  let provSource = null;
+  let provTarget = null;
+  if (provenance !== null) {
+    provExpected = normalizeSha256Hex(provenance.ffiBinarySha256);
+    provSource = normalizeSha256Hex(provenance.sourceSha256);
+    provTarget = typeof provenance.target === 'string' && provenance.target.trim().length > 0
+      ? provenance.target.trim()
+      : null;
+    if (!provExpected) notes.push('FFI provenance JSON missing valid 64-hex ffiBinarySha256');
+    if (!provSource) notes.push('FFI provenance JSON missing valid 64-hex sourceSha256');
+    if (!provTarget) notes.push('FFI provenance JSON missing non-empty target');
+    if (provenance.profile != null && provenance.profile !== 'release') {
+      notes.push(`FFI provenance JSON profile must be 'release' (got ${String(provenance.profile)})`);
+    }
+    if (provSource && (provSource !== fullSourceSha256Before || provSource !== fullSourceSha256After)) {
+      notes.push(`FFI provenance sourceSha256 mismatch: producer=${provSource} verifier=${fullSourceSha256After}`);
+    }
+    if (provExpected && normBefore && provExpected !== normBefore) {
+      notes.push(`FFI provenance ffiBinarySha256 mismatch: producer=${provExpected} actual=${normBefore}`);
+    }
+    if (provExpected && normAfter && provExpected !== normAfter) {
+      notes.push(`FFI provenance ffiBinarySha256 mismatch at final check: producer=${provExpected} actual=${normAfter}`);
+    }
+    if (provenance.binarySha256 != null) {
+      const provCli = normalizeSha256Hex(provenance.binarySha256);
+      if (!provCli || !cliBinarySha256 || provCli !== cliBinarySha256) {
+        notes.push(`FFI provenance binarySha256 mismatch: producer=${provCli ?? 'invalid'} actual=${cliBinarySha256 ?? 'missing'}`);
+      }
+    }
+  }
+
+  if (normExpected) {
+    if (provExpected && normExpected !== provExpected) {
+      notes.push(`FFI provenance conflict: --expected-ffi-sha256=${normExpected} != provenance.ffiBinarySha256=${provExpected}`);
+    }
+    if (normBefore && normExpected !== normBefore) {
+      notes.push(`FFI binary SHA-256 mismatch: expected=${normExpected} actual=${normBefore}`);
+    }
+    if (normAfter && normExpected !== normAfter) {
+      notes.push(`FFI binary SHA-256 mismatch at final check: expected=${normExpected} actual=${normAfter}`);
+    }
+  }
+
+  let status;
+  if (notes.length > 0) {
+    status = 'fail';
+  } else if (mode === 'ci' && binding === 'none') {
+    status = 'unchecked';
+  } else {
+    status = 'verified';
+  }
+
+  const boundExpected = provExpected ?? normExpected ?? (mode === 'local' ? normBuilt : null);
+  const boundSource = provSource ?? (mode === 'local' ? fullSourceSha256After : null);
+
+  return {
+    status,
+    ok: status !== 'fail',
+    binding,
+    actualSha256: normAfter ?? normBefore,
+    expectedSha256: status === 'unchecked' ? null : boundExpected,
+    sourceSha256: status === 'unchecked' ? null : boundSource,
+    target: status === 'unchecked' ? null : provTarget,
+    notes,
+  };
+}
+
 export function canPublishEvidence(
   evidenceObj,
   {
@@ -1090,6 +1328,9 @@ export function canPublishEvidence(
     fullHashBefore = null,
     fullHashLocked = null,
     binarySha256 = null,
+    ffiBinarySha256Before = null,
+    ffiBinarySha256Locked = null,
+    ffiProvenanceOk = true,
   },
 ) {
   const buildPinOk = (fullHashBefore === null || (
@@ -1103,7 +1344,12 @@ export function canPublishEvidence(
     typeof binarySha256 === 'string'
     && binarySha256.length === 64
     && evidenceObj?.binary_sha256 === binarySha256
-  ));
+  )) && ((ffiBinarySha256Before === null && ffiBinarySha256Locked === null) || (
+    typeof ffiBinarySha256Before === 'string'
+    && SHA256_HEX_RE.test(ffiBinarySha256Before)
+    && typeof ffiBinarySha256Locked === 'string'
+    && ffiBinarySha256Before.toLowerCase() === ffiBinarySha256Locked.toLowerCase()
+  )) && Boolean(ffiProvenanceOk);
   return Boolean(
     !wantQuick
     && !isPartial
@@ -1694,29 +1940,55 @@ function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function rustStaticCandidateFiles(relFile, title) {
+  const candidates = [];
+  if (relFile === 'src/lib.rs' && title.includes('::')) {
+    const modParts = title.split('::').slice(0, -1);
+    for (let len = modParts.length; len >= 1; len -= 1) {
+      const sub = modParts.slice(0, len).join('/');
+      candidates.push(`src/${sub}.rs`, `src/${sub}/mod.rs`);
+    }
+  }
+  candidates.push(relFile);
+  return candidates;
+}
+
 export function traceGraceStatic(reqParsed, graphParsed, verifParsed, runtimeParsed, { requireUiLog = false } = {}) {
   const base = traceGrace(reqParsed, graphParsed, verifParsed, [], runtimeParsed);
   const fileCache = new Map();
+  const readCached = (relPath) => {
+    let text = fileCache.get(relPath);
+    if (text === undefined) {
+      const absPath = join(ROOT, relPath);
+      text = existsSync(absPath) ? readFileSync(absPath, 'utf8') : null;
+      fileCache.set(relPath, text);
+    }
+    return text;
+  };
   const missingTestSymbols = [];
   const testsById = new Map();
   const gapsById = new Map();
 
   for (const t of verifParsed.tests) {
-    const absPath = join(ROOT, t.file);
-    let text = fileCache.get(t.file);
-    if (text === undefined) {
-      text = existsSync(absPath) ? readFileSync(absPath, 'utf8') : null;
-      fileCache.set(t.file, text);
-    }
     let symbolFound = false;
-    if (text !== null) {
-      if (t.file.endsWith('.rs')) {
-        const leaf = t.title.split('::').pop();
-        symbolFound = new RegExp(`\\bfn\\s+${escapeRegExp(leaf)}\\s*\\(`).test(text);
-      } else if (t.file.endsWith('.py')) {
-        symbolFound = new RegExp(`\\bdef\\s+(?:test_)?${escapeRegExp(t.title)}\\s*\\(`).test(text);
-      } else if (t.file.endsWith('.mjs') || t.file.endsWith('.js')) {
-        symbolFound = new RegExp(`\\bfunction\\s+${escapeRegExp(t.title)}\\s*\\(`).test(text);
+    if (t.file.endsWith('.rs')) {
+      const leaf = t.title.split('::').pop();
+      const symRe = new RegExp(`\\bfn\\s+${escapeRegExp(leaf)}\\s*\\(`);
+      for (const candFile of rustStaticCandidateFiles(t.file, t.title)) {
+        const text = readCached(candFile);
+        if (text !== null && symRe.test(text)) {
+          symbolFound = true;
+          break;
+        }
+      }
+    } else {
+      const text = readCached(t.file);
+      if (text !== null) {
+        if (t.file.endsWith('.py')) {
+          symbolFound = new RegExp(`\\bdef\\s+(?:test_)?${escapeRegExp(t.title)}\\s*\\(`).test(text);
+        } else if (t.file.endsWith('.mjs') || t.file.endsWith('.js')) {
+          symbolFound = new RegExp(`\\bfunction\\s+${escapeRegExp(t.title)}\\s*\\(`).test(text);
+        }
       }
     }
     if (!symbolFound) {
@@ -1814,14 +2086,15 @@ export function traceGraceStatic(reqParsed, graphParsed, verifParsed, runtimePar
 // START_BLOCK_MAIN
 function printTable(record) {
   const modeTag = record.mode === 'ci' ? ' | mode=ci (read-only)' : '';
+  const ffiShaTag = record.ffiBinarySha256 ? record.ffiBinarySha256.slice(0, 12) : 'missing';
   console.log(`SpecBank GRACE EBT Verification | code=${record.codeHash}${modeTag} | ok=${record.ok}${record.partial ? ' (PARTIAL)' : ''}`);
   if (record.mode === 'ci') {
-    console.log(`  build=${record.gates.cargoBuild} ffi=${record.gates.cargoBuildFfi} grace-xml-trace=${record.gates.graceXmlTrace} (mappedTests=${record.mappedTestsCount ?? 0})`);
+    console.log(`  build=${record.gates.cargoBuild} ffi=${record.gates.cargoBuildFfi} ffi-prov=${record.gates.ffiProvenance} (ffiSha=${ffiShaTag}) grace-xml-trace=${record.gates.graceXmlTrace} (mappedTests=${record.mappedTestsCount ?? 0})`);
     console.log(`  specbank-verify=${record.gates.specbankVerify} v8-parity=${record.gates.v8Parity} 3impl-golden=${record.gates.threeImplGolden} web-no-innerhtml=${record.gates.webNoInnerHtml} ui-e2e=${record.gates.uiE2e}`);
     const tracedTotal = (record.invariants.mapped ?? 0) + (record.invariants.verified ?? 0) + (record.invariants.gapOnly ?? 0);
     console.log(`  invariants: ${tracedTotal}/${record.invariants.total} traced (${record.invariants.mapped ?? 0} test-mapped, ${record.invariants.verified} live-verified, ${record.invariants.gapOnly} gap-only, ${record.invariants.untraced} untraced, ${record.invariants.failing} failing)`);
   } else {
-    console.log(`  build=${record.gates.cargoBuild} ffi=${record.gates.cargoBuildFfi} test=${record.gates.cargoTest} (${record.tests.passed}/${record.tests.total} passed, ${record.tests.failed} failed, ${record.tests.ignored} ignored)`);
+    console.log(`  build=${record.gates.cargoBuild} ffi=${record.gates.cargoBuildFfi} ffi-prov=${record.gates.ffiProvenance} (ffiSha=${ffiShaTag}) test=${record.gates.cargoTest} (${record.tests.passed}/${record.tests.total} passed, ${record.tests.failed} failed, ${record.tests.ignored} ignored)`);
     console.log(`  sdk-py=${record.gates.sdkPython} sdk-node=${record.gates.sdkNode} integrations=${record.gates.integrations}`);
     console.log(`  specbank-verify=${record.gates.specbankVerify} v8-parity=${record.gates.v8Parity} 3impl-golden=${record.gates.threeImplGolden} web-no-innerhtml=${record.gates.webNoInnerHtml} ui-e2e=${record.gates.uiE2e}`);
     console.log(`  invariants: ${record.invariants.verified}/${record.invariants.total} verified, ${record.invariants.gapOnly} gap-only, ${record.invariants.untraced} untraced, ${record.invariants.stale} stale, ${record.invariants.failing} failing`);
@@ -1856,28 +2129,17 @@ export function appendHistory(record, filePath = HISTORY_JSONL) {
 }
 
 function main() {
-  const args = process.argv.slice(2);
-  let wantJson = false;
-  let wantUi = false;
-  let wantQuick = false;
-  let wantCi = false;
-  for (const a of args) {
-    if (a === '--json') wantJson = true;
-    else if (a === '--ui') wantUi = true;
-    else if (a === '--quick') wantQuick = true;
-    else if (a === '--ci') wantCi = true;
-    else if (a === '-h' || a === '--help') {
-      console.log('Usage: node verify.mjs [--ui] [--json] [--quick] [--ci]');
-      process.exit(0);
-    } else {
-      console.error(`Unknown argument: ${a}`);
-      process.exit(2);
-    }
-  }
-  if (wantCi && wantQuick) {
-    console.error('Cannot combine --ci with --quick; CI requires full gate verification');
+  const cli = parseVerifyCliArgs(process.argv.slice(2));
+  if (cli.error) {
+    console.error(cli.error);
     process.exit(2);
   }
+  if (cli.wantHelp) {
+    console.log('Usage: node verify.mjs [--ui] [--json] [--quick] [--ci] [--expected-ffi-sha256 <64-hex>] [--ffi-provenance <path>]');
+    process.exit(0);
+  }
+  const { wantJson, wantUi, wantQuick, wantCi, expectedFfiSha256, ffiProvenancePath } = cli;
+  const provLoad = ffiProvenancePath !== null ? loadFfiProvenanceFile(ffiProvenancePath) : null;
 
   const startedAt = new Date().toISOString();
   const notes = [];
@@ -1912,12 +2174,15 @@ function main() {
   // 3. Release build (or prebuilt binary check in --ci mode to avoid double-building Rust)
   let cargoBuildOk;
   let cargoBuildFfiOk;
+  let builtFfiSha256 = null;
+  let ffiShaBefore = null;
   if (wantCi) {
     cargoBuildOk = existsSync(specbankBin);
     if (!cargoBuildOk) {
       notes.push(`prebuilt release binary missing for --ci (${specbankBin}); run cargo build --workspace --release --locked first`);
     }
-    cargoBuildFfiOk = cargoBuildOk && existsSync(ffiLibPath);
+    ffiShaBefore = hashFileSha256(ffiLibPath);
+    cargoBuildFfiOk = cargoBuildOk && ffiShaBefore !== null;
     if (!cargoBuildFfiOk) {
       notes.push(`prebuilt specbank-ffi release library missing for --ci (${ffiLibPath})`);
     }
@@ -1927,7 +2192,11 @@ function main() {
     if (!cargoBuildOk) {
       notes.push(`cargo build --workspace --release --locked exited ${buildRes.status}: ${(buildRes.stderr || buildRes.stdout).trim().slice(-400)}`);
     }
-    cargoBuildFfiOk = cargoBuildOk && existsSync(ffiLibPath);
+    // Capture freshly built native FFI library SHA-256 BEFORE Cargo/SDK/integration tests run,
+    // and re-verify it under lock at final publication.
+    builtFfiSha256 = cargoBuildOk ? hashFileSha256(ffiLibPath) : null;
+    ffiShaBefore = builtFfiSha256;
+    cargoBuildFfiOk = cargoBuildOk && builtFfiSha256 !== null;
     if (!cargoBuildFfiOk) {
       notes.push(`specbank-ffi release library missing after workspace build (libExists=${existsSync(ffiLibPath)})`);
     }
@@ -2219,9 +2488,27 @@ function main() {
         && trace.missingTestSymbols.length === 0
         && otherBlocking.length === 0;
 
+      const ffiShaAfter = hashFileSha256(ffiLibPath);
+      const ffiProv = verifyFfiProvenance({
+        mode: 'ci',
+        actualBeforeSha256: ffiShaBefore,
+        actualAfterSha256: ffiShaAfter,
+        builtSha256: null,
+        expectedSha256: expectedFfiSha256,
+        provenance: provLoad?.provenance ?? null,
+        provenanceError: provLoad?.error ?? null,
+        fullSourceSha256Before: fullHashBefore,
+        fullSourceSha256After: fullHashAfter,
+        cliBinarySha256: binarySha256,
+      });
+      if (!ffiProv.ok) {
+        notes.push(...ffiProv.notes);
+      }
+
       const preLogOk = !midRunEdit
         && cargoBuildOk
         && cargoBuildFfiOk
+        && ffiProv.ok
         && specbankVerifyOk
         && v8VerifiedOk
         && threeImplAllOk
@@ -2235,7 +2522,7 @@ function main() {
         new Date().toISOString(),
         'R-EVIDENCE.runtime-log',
         preLogOk,
-        `mode=ci verdict=${preLogOk ? 'PASS' : 'FAIL'} pilots=${PILOTS.length} negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal} promoted=${v8Result.totalPromoted} v8=${v8Result.pass ? 'ok' : 'fail'}`,
+        `mode=ci verdict=${preLogOk ? 'PASS' : 'FAIL'} pilots=${PILOTS.length} negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal} promoted=${v8Result.totalPromoted} v8=${v8Result.pass ? 'ok' : 'fail'} ffi_prov=${ffiProv.status}`,
         hashAfter,
       );
       appendRuntimeVerdicts(ciRuntimeLog, [summaryLine]);
@@ -2248,6 +2535,9 @@ function main() {
         fullHashBefore,
         fullHashLocked: fullHashAfter,
         binarySha256,
+        ffiBinarySha256Before: ffiShaBefore,
+        ffiBinarySha256Locked: ffiShaAfter,
+        ffiProvenanceOk: ffiProv.ok,
         midRunEdit,
         wantQuick: false,
         isPartial: false,
@@ -2276,12 +2566,21 @@ function main() {
         fullSourceSha256: fullHashAfter,
         builtSourceSha256: evidenceObj?.built_source_sha256 ?? null,
         binarySha256,
+        ffiBinarySha256: ffiProv.actualSha256,
+        ffiProvenance: {
+          status: ffiProv.status,
+          binding: ffiProv.binding,
+          expectedSha256: ffiProv.expectedSha256,
+          sourceSha256: ffiProv.sourceSha256,
+          target: ffiProv.target,
+        },
         codeFiles: fileCount,
         mappedTestsCount: trace.mappedTestsCount,
         ok: finalOk,
         gates: {
           cargoBuild: cargoBuildOk ? 'prebuilt' : 'fail',
           cargoBuildFfi: cargoBuildFfiOk ? 'prebuilt' : 'fail',
+          ffiProvenance: ffiProv.status,
           cargoTest: 'external-ci',
           sdkPython: 'external-ci',
           sdkNode: 'external-ci',
@@ -2323,11 +2622,28 @@ function main() {
       try { rmSync(ciEvidenceDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   })() : withEvidenceLockSync(() => {
-    // Re-check code_hash AFTER acquiring lock so edits made during lock contention fail closed.
+    // Re-check code_hash and freshly built FFI library digest AFTER acquiring lock so edits or
+    // native library swaps during tests or lock contention fail closed.
     const { codeHash: hashLocked, fullSha256: fullHashLocked } = computeCodeHash(ROOT);
     const midRunEditLocked = midRunEdit || hashBefore !== hashLocked || fullHashBefore !== fullHashLocked;
     if (!midRunEdit && (hashBefore !== hashLocked || fullHashBefore !== fullHashLocked)) {
       notes.push(`mid-run code edit detected while waiting for evidence lock: before=${hashBefore} locked=${hashLocked}`);
+    }
+    const ffiBinarySha256Locked = hashFileSha256(ffiLibPath);
+    const ffiProv = verifyFfiProvenance({
+      mode: 'local',
+      actualBeforeSha256: ffiShaBefore,
+      actualAfterSha256: ffiBinarySha256Locked,
+      builtSha256: builtFfiSha256,
+      expectedSha256: expectedFfiSha256,
+      provenance: provLoad?.provenance ?? null,
+      provenanceError: provLoad?.error ?? null,
+      fullSourceSha256Before: fullHashBefore,
+      fullSourceSha256After: fullHashLocked,
+      cliBinarySha256: binarySha256,
+    });
+    if (ffiProv.status !== 'verified') {
+      notes.push(...ffiProv.notes);
     }
 
     const isPartialRun = wantQuick || !wantUi;
@@ -2405,6 +2721,7 @@ function main() {
       && !midRunEditLocked
       && cargoBuildOk
       && cargoBuildFfiOk
+      && ffiProv.status === 'verified'
       && cargoTestOk
       && sdkPyRes.ok
       && sdkNodeRes.ok
@@ -2435,7 +2752,7 @@ function main() {
         new Date().toISOString(),
         'R-EVIDENCE.runtime-log',
         preLogOk,
-        `verdict=${finalVerdict} pilots=${PILOTS.length} negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal} promoted=${v8Result.totalPromoted} v8=${v8Result.pass ? 'ok' : 'fail'} ffi=${cargoBuildFfiOk ? 'ok' : 'fail'} sdk_py=${sdkPyRes.ok ? 'ok' : 'fail'} sdk_node=${sdkNodeRes.ok ? 'ok' : 'fail'} integ=${integRes.ok ? 'ok' : 'fail'}`,
+        `verdict=${finalVerdict} pilots=${PILOTS.length} negative=${negPass}/${negTotal} sec=${secPass}/${secTotal} mutants=${mutKilled}/${mutTotal} promoted=${v8Result.totalPromoted} v8=${v8Result.pass ? 'ok' : 'fail'} ffi=${cargoBuildFfiOk ? 'ok' : 'fail'} ffi_prov=${ffiProv.status} sdk_py=${sdkPyRes.ok ? 'ok' : 'fail'} sdk_node=${sdkNodeRes.ok ? 'ok' : 'fail'} integ=${integRes.ok ? 'ok' : 'fail'}`,
         hashLocked,
       );
       appendRuntimeVerdicts(RUNTIME_LOG, [summaryLine]);
@@ -2458,6 +2775,9 @@ function main() {
       fullHashBefore,
       fullHashLocked,
       binarySha256,
+      ffiBinarySha256Before: builtFfiSha256,
+      ffiBinarySha256Locked,
+      ffiProvenanceOk: ffiProv.status === 'verified',
       midRunEdit: midRunEditLocked,
       wantQuick,
       isPartial,
@@ -2486,12 +2806,21 @@ function main() {
       fullSourceSha256: fullHashLocked,
       builtSourceSha256: evidenceObj?.built_source_sha256 ?? null,
       binarySha256,
+      ffiBinarySha256: ffiProv.actualSha256,
+      ffiProvenance: {
+        status: ffiProv.status,
+        binding: ffiProv.binding,
+        expectedSha256: ffiProv.expectedSha256,
+        sourceSha256: ffiProv.sourceSha256,
+        target: ffiProv.target,
+      },
       codeFiles: fileCount,
       ok: finalOk,
       ...(isPartial ? { partial: true } : {}),
       gates: {
         cargoBuild: cargoBuildOk ? 'pass' : 'fail',
         cargoBuildFfi: cargoBuildFfiOk ? 'pass' : 'fail',
+        ffiProvenance: ffiProv.status,
         cargoTest: cargoTestOk ? 'pass' : 'fail',
         sdkPython: sdkPyRes.ok ? 'pass' : 'fail',
         sdkNode: sdkNodeRes.ok ? 'pass' : 'fail',

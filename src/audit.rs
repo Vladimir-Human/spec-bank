@@ -666,9 +666,93 @@ pub fn audit(wasm: &[u8]) -> SbResult<AuditReport> {
         sp_init: c.sp_init,
         data_end: c.data_end,
         funcs: c.funcs,
-        // no imports => PURE; STATELESS is claimed here and proven dynamically by G2 (D4, D17).
+        // no imports => PURE; STATELESS capability reported here; finite G2 replay exercises it (D4, D17).
         caps_derived: abi::CAP_PURE | abi::CAP_STATELESS,
         validator_features: SB_FEATURES.bits(),
     })
 }
 // END_BLOCK_AUDIT
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::has_cycle;
+
+    /// Independent cycle oracle via Warshall transitive closure over non-empty walks (length >= 1).
+    fn warshall_cycle_vertices(n: usize, edges: &[Vec<u32>]) -> Vec<bool> {
+        let mut reach = vec![vec![false; n]; n];
+        for (u, callees) in edges.iter().enumerate() {
+            for &v in callees {
+                let v = v as usize;
+                if v < n {
+                    reach[u][v] = true;
+                }
+            }
+        }
+        for k in 0..n {
+            for i in 0..n {
+                if !reach[i][k] {
+                    continue;
+                }
+                for j in 0..n {
+                    if reach[k][j] {
+                        reach[i][j] = true;
+                    }
+                }
+            }
+        }
+        (0..n).map(|v| reach[v][v]).collect()
+    }
+
+    #[test]
+    fn has_cycle_exhaustive_up_to_3_nodes() {
+        let mut checked_n3 = 0usize;
+        let mut cyclic_n3 = 0usize;
+        for n in 0..=3usize {
+            let total_graphs = 1u32 << (n * n);
+            if n == 3 {
+                assert_eq!(total_graphs, 512);
+            }
+            for mask in 0..total_graphs {
+                let mut edges = vec![Vec::new(); n];
+                for (u, row) in edges.iter_mut().enumerate() {
+                    for v in 0..n {
+                        let bit = u * n + v;
+                        if ((mask >> bit) & 1) != 0 {
+                            row.push(v as u32);
+                        }
+                    }
+                }
+                let cycle_verts = warshall_cycle_vertices(n, &edges);
+                let oracle_has_cycle = cycle_verts.iter().any(|&b| b);
+                let got = has_cycle(&edges);
+                assert_eq!(
+                    got.is_some(),
+                    oracle_has_cycle,
+                    "has_cycle mismatch for n={n} mask={mask:#x} edges={edges:?}: got={got:?} oracle={oracle_has_cycle}"
+                );
+                if let Some(witness) = got {
+                    let w = witness as usize;
+                    assert!(
+                        w < n && cycle_verts[w],
+                        "has_cycle returned non-cycle witness {witness} for n={n} mask={mask:#x} edges={edges:?}"
+                    );
+                }
+                if n == 3 {
+                    checked_n3 += 1;
+                    if oracle_has_cycle {
+                        cyclic_n3 += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked_n3, 512);
+        // Out of 512 labeled directed graphs on 3 nodes (with self-loops), exactly 25 are DAGs
+        // (18 + 6 + 1 = 25), so 487 contain at least one directed cycle.
+        assert_eq!(cyclic_n3, 487);
+
+        // Out-of-range callee indices (rejected later by phase 2 validator) and duplicate edges
+        // must not panic and must preserve cycle classification on in-range vertices.
+        assert_eq!(has_cycle(&[vec![99, 1, 1], vec![42]]), None);
+        assert_eq!(has_cycle(&[vec![99, 1, 1], vec![0, 55]]), Some(0));
+    }
+}

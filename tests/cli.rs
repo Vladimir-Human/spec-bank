@@ -2424,3 +2424,197 @@ fn cli_as03_heal_returns_lock_pinned_head_matching_receipt() {
         "A-S-03: lock-pinned head active sha must match committed receipt"
     );
 }
+
+#[test]
+fn cli_ffi_binary_provenance_guards() {
+    let tmp = TempState::new("ffi-prov-guards");
+    let verify_path = repo_root().join("verify.mjs");
+    let script = r#"
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const m = await import(pathToFileURL(process.env.VERIFY_MJS_PATH).href);
+const dir = process.env.PROV_TMP;
+const srcA = 'a'.repeat(64);
+const srcB = 'b'.repeat(64);
+const cliSha = 'c'.repeat(64);
+const ffiA = 'd'.repeat(64);
+const ffiB = 'e'.repeat(64);
+
+// 1. CLI arg parser accepts valid --expected-ffi-sha256 & --ffi-provenance, rejects malformed/duplicates
+const okCli = m.parseVerifyCliArgs(['--ci', '--expected-ffi-sha256', ffiA.toUpperCase(), '--ffi-provenance', join(dir, 'p.json')]);
+assert.equal(okCli.error, null);
+assert.equal(okCli.expectedFfiSha256, ffiA);
+assert.ok(m.parseVerifyCliArgs(['--ci', '--expected-ffi-sha256', 'not-hex']).error);
+assert.ok(m.parseVerifyCliArgs(['--ci', '--expected-ffi-sha256', ffiA, '--expected-ffi-sha256', ffiA]).error);
+assert.ok(m.parseVerifyCliArgs(['--ci', '--ffi-provenance', '']).error);
+
+// 2. --ci without explicit binding MUST label FFI provenance `unchecked` and never fabricate expectedSha256
+const ciUnchecked = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  builtSha256: null,
+  expectedSha256: null,
+  provenance: null,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciUnchecked.status, 'unchecked');
+assert.equal(ciUnchecked.ok, true);
+assert.equal(ciUnchecked.binding, 'none');
+assert.equal(ciUnchecked.actualSha256, ffiA);
+assert.equal(ciUnchecked.expectedSha256, null);
+
+// 3. --ci with matching --expected-ffi-sha256 verifies cleanly; wrong digest or mid-run swap fails closed
+const ciExpOk = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  expectedSha256: ffiA,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciExpOk.status, 'verified');
+assert.equal(ciExpOk.ok, true);
+
+const ciExpMismatch = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  expectedSha256: ffiB,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciExpMismatch.status, 'fail');
+assert.equal(ciExpMismatch.ok, false);
+
+// 4. --ci with provenance JSON validates sourceSha256, target, profile, binarySha256, and ffiBinarySha256
+const provFile = join(dir, 'prov.json');
+writeFileSync(provFile, JSON.stringify({
+  sourceSha256: srcA,
+  target: 'x86_64-pc-windows-msvc',
+  profile: 'release',
+  binarySha256: cliSha,
+  ffiBinarySha256: ffiA,
+}), 'utf8');
+const loaded = m.loadFfiProvenanceFile(provFile);
+assert.equal(loaded.ok, true);
+
+const ciProvOk = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  expectedSha256: ffiA,
+  provenance: loaded.provenance,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciProvOk.status, 'verified');
+assert.equal(ciProvOk.target, 'x86_64-pc-windows-msvc');
+
+// Producer sourceSha256 mismatch MUST fail even when DLL bytes match
+const ciProvSrcBad = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  provenance: { ...loaded.provenance, sourceSha256: srcB },
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciProvSrcBad.status, 'fail');
+assert.equal(ciProvSrcBad.ok, false);
+
+// Conflicting --expected-ffi-sha256 vs provenance.ffiBinarySha256 MUST fail
+const ciProvConflict = m.verifyFfiProvenance({
+  mode: 'ci',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  expectedSha256: ffiB,
+  provenance: loaded.provenance,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(ciProvConflict.status, 'fail');
+
+// 5. Local mode: matching built->locked passes; mid-run DLL swap blocks both verifyFfiProvenance & canPublishEvidence
+const localOk = m.verifyFfiProvenance({
+  mode: 'local',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiA,
+  builtSha256: ffiA,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(localOk.status, 'verified');
+
+const localDrift = m.verifyFfiProvenance({
+  mode: 'local',
+  actualBeforeSha256: ffiA,
+  actualAfterSha256: ffiB,
+  builtSha256: ffiA,
+  fullSourceSha256Before: srcA,
+  fullSourceSha256After: srcA,
+  cliBinarySha256: cliSha,
+});
+assert.equal(localDrift.status, 'fail');
+
+const okEv = {
+  schema: 'specbank.evidence.v1',
+  code_hash: srcA.slice(0, 16),
+  source_tree_present: true,
+  built_source_sha256: srcA,
+  disk_source_sha256: srcA,
+  binary_sha256: cliSha,
+  pilots: { 'ru-price-normalizer': { gates: {} }, 'ru-text-hygiene': { gates: {} }, 'swm-frame-codec': { gates: {} } },
+};
+assert.equal(m.canPublishEvidence(okEv, {
+  hashBefore: srcA.slice(0, 16),
+  hashLocked: srcA.slice(0, 16),
+  fullHashBefore: srcA,
+  fullHashLocked: srcA,
+  binarySha256: cliSha,
+  ffiBinarySha256Before: ffiA,
+  ffiBinarySha256Locked: ffiA,
+  ffiProvenanceOk: true,
+  midRunEdit: false,
+  wantQuick: false,
+}), true);
+assert.equal(m.canPublishEvidence(okEv, {
+  hashBefore: srcA.slice(0, 16),
+  hashLocked: srcA.slice(0, 16),
+  fullHashBefore: srcA,
+  fullHashLocked: srcA,
+  binarySha256: cliSha,
+  ffiBinarySha256Before: ffiA,
+  ffiBinarySha256Locked: ffiB,
+  ffiProvenanceOk: true,
+  midRunEdit: false,
+  wantQuick: false,
+}), false, 'FFI library drift before publication must block canPublishEvidence');
+
+console.log('FFI_PROVENANCE_GUARDS_OK');
+"#;
+    let out = Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .env("VERIFY_MJS_PATH", &verify_path)
+        .env("PROV_TMP", tmp.path())
+        .output()
+        .expect("run node ffi provenance guards");
+    assert!(
+        out.status.success(),
+        "ffi provenance guards failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("FFI_PROVENANCE_GUARDS_OK"));
+}

@@ -4203,3 +4203,1552 @@ impl BankCore {
     }
 }
 // END_BLOCK_PILOT_KEY_BANK
+
+#[cfg(test)]
+mod state_model_tests {
+    use super::{
+        BankPos, Ctx, Head, KeyHead, Status, apply_entry_to_head, apply_key_entry_to_head,
+    };
+    use crate::abi;
+    use crate::custom::PilotKey;
+    use crate::error::ErrCode;
+    use crate::ledger::{self, GENESIS_PREV, KeyLedgerEntry, LedgerEntry};
+    use crate::oracle::SplitMix64;
+    use crate::pilot::PilotId;
+    use crate::runtime::shared_engine;
+    use crate::schema::{Actor, GateMark, GateMarks};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+
+    const TEST_PILOT: PilotId = PilotId::RuPriceNormalizer;
+    const TEST_TS: &str = "2026-12-18T00:00:00Z";
+
+    fn dummy_ctx() -> Ctx {
+        Ctx {
+            root: PathBuf::new(),
+            state: PathBuf::new(),
+            engine: shared_engine().expect("shared engine"),
+            toolchain: None,
+            toolchain_error: None,
+        }
+    }
+
+    fn det_sha(tag: &str) -> String {
+        abi::sha256_hex(tag.as_bytes())
+    }
+
+    fn all_gates_pass() -> GateMarks {
+        GateMarks {
+            g0: GateMark::Pass,
+            g1: GateMark::Pass,
+            g2: GateMark::Pass,
+            g3: GateMark::Pass,
+            g4: GateMark::Pass,
+        }
+    }
+
+    fn g0_fail_gates() -> GateMarks {
+        GateMarks {
+            g0: GateMark::Fail,
+            g1: GateMark::Skip,
+            g2: GateMark::Skip,
+            g3: GateMark::Skip,
+            g4: GateMark::Skip,
+        }
+    }
+
+    fn g1_fail_gates() -> GateMarks {
+        GateMarks {
+            g0: GateMark::Pass,
+            g1: GateMark::Fail,
+            g2: GateMark::Skip,
+            g3: GateMark::Skip,
+            g4: GateMark::Skip,
+        }
+    }
+
+    /// Abstract owner-valid bank transition command lowered identically into v1 and v2 ledger
+    /// entries and applied against an independent reference model.
+    #[derive(Debug, Clone)]
+    enum Cmd {
+        Init {
+            slot: BankPos,
+            wasm_idx: usize,
+            spec_idx: usize,
+            fully_verified: bool,
+        },
+        Stage {
+            spec_idx: usize,
+        },
+        HealReject {
+            cand_idx: Option<usize>,
+            spec_idx: usize,
+            reached_g1: bool,
+        },
+        Swap {
+            wasm_idx: usize,
+            spec_idx: usize,
+            fully_verified: bool,
+        },
+        FaultInject {
+            wasm_idx: usize,
+            spec_idx: usize,
+        },
+        CanaryPass {
+            spec_idx: usize,
+        },
+        CanaryFail {
+            cand_override: Option<usize>,
+            spec_idx: usize,
+        },
+        WitnessHit {
+            cand_override: Option<usize>,
+            spec_idx: usize,
+            bump_promoted: bool,
+        },
+        Rollback {
+            spec_idx: usize,
+        },
+        OracleDegrade {
+            spec_idx: usize,
+        },
+        WitnessClean {
+            spec_idx: usize,
+        },
+        AttackReject {
+            spec_idx: usize,
+        },
+        Repair {
+            spec_idx: usize,
+        },
+    }
+
+    impl Cmd {
+        fn class_name(&self) -> &'static str {
+            match self {
+                Cmd::Init { .. } => "init",
+                Cmd::Stage { .. } => "stage",
+                Cmd::HealReject {
+                    reached_g1: false, ..
+                } => "heal_reject_pre_g1",
+                Cmd::HealReject {
+                    reached_g1: true, ..
+                } => "heal_reject_g1",
+                Cmd::Swap { .. } => "swap",
+                Cmd::FaultInject { .. } => "fault_inject",
+                Cmd::CanaryPass { .. } => "canary_pass",
+                Cmd::CanaryFail { .. } => "canary_fail",
+                Cmd::WitnessHit { .. } => "witness_hit",
+                Cmd::Rollback { .. } => "rollback",
+                Cmd::OracleDegrade { .. } => "oracle_degrade",
+                Cmd::WitnessClean { .. } => "witness_clean",
+                Cmd::AttackReject { .. } => "attack_reject",
+                Cmd::Repair { .. } => "repair",
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RefBank {
+        wasm_sha: String,
+        pre_g4_ok: bool,
+        g4_pass: bool,
+        verified: bool,
+    }
+
+    /// Independent reference state model derived directly from the SpecBank state-machine contract
+    /// (active slot, generation, contract version, per-slot verification marks, quarantine set,
+    /// attempts/tried tracking, readiness predicate, and monotonic ledger seq).
+    #[derive(Debug, Clone)]
+    struct RefModel {
+        active_slot: BankPos,
+        generation: u64,
+        seq: u64,
+        contract_version: String,
+        status: Status,
+        slot_a: Option<RefBank>,
+        slot_b: Option<RefBank>,
+        quarantine: BTreeSet<(String, String)>,
+        attempts_used: u32,
+        tried: BTreeSet<String>,
+        promoted_count: u64,
+    }
+
+    impl RefModel {
+        fn slot(&self, pos: BankPos) -> Option<&RefBank> {
+            match pos {
+                BankPos::A => self.slot_a.as_ref(),
+                BankPos::B => self.slot_b.as_ref(),
+            }
+        }
+
+        fn slot_mut(&mut self, pos: BankPos) -> Option<&mut RefBank> {
+            match pos {
+                BankPos::A => self.slot_a.as_mut(),
+                BankPos::B => self.slot_b.as_mut(),
+            }
+        }
+
+        fn set_slot(&mut self, pos: BankPos, bank: Option<RefBank>) {
+            match pos {
+                BankPos::A => self.slot_a = bank,
+                BankPos::B => self.slot_b = bank,
+            }
+        }
+
+        fn invalidate_slot(bank: &mut RefBank) {
+            bank.verified = false;
+            bank.pre_g4_ok = false;
+            bank.g4_pass = false;
+        }
+
+        fn invalidate_all(&mut self) {
+            if let Some(a) = self.slot_a.as_mut() {
+                Self::invalidate_slot(a);
+            }
+            if let Some(b) = self.slot_b.as_mut() {
+                Self::invalidate_slot(b);
+            }
+        }
+
+        fn has_standby(&self) -> bool {
+            self.slot(self.active_slot.other()).is_some()
+        }
+
+        /// Independent admission/readiness predicate:
+        /// `HEALTHY` status alone is NOT sufficient — active bank must be verified, pass G0..G4,
+        /// and NOT be quarantined under the active contract version.
+        fn is_ready(&self) -> bool {
+            let Some(active) = self.slot(self.active_slot) else {
+                return false;
+            };
+            self.status == Status::Healthy
+                && active.verified
+                && active.pre_g4_ok
+                && active.g4_pass
+                && !self
+                    .quarantine
+                    .contains(&(active.wasm_sha.clone(), self.contract_version.clone()))
+        }
+    }
+
+    struct Harness {
+        ctx: Ctx,
+        wasm_pool: Vec<String>,
+        spec_pool: Vec<String>,
+        v1_head: Option<Head>,
+        v2_head: Option<KeyHead>,
+        model: Option<RefModel>,
+        prev_tip: String,
+        jsonl_v1: Vec<u8>,
+        history: Vec<Cmd>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ctx: dummy_ctx(),
+                wasm_pool: (0..4).map(|i| det_sha(&format!("wasm-cand-{i}"))).collect(),
+                spec_pool: (0..3).map(|i| det_sha(&format!("spec-ver-{i}"))).collect(),
+                v1_head: None,
+                v2_head: None,
+                model: None,
+                prev_tip: GENESIS_PREV.to_string(),
+                jsonl_v1: Vec::new(),
+                history: Vec::new(),
+            }
+        }
+
+        fn wasm_sha(&self, idx: usize) -> String {
+            self.wasm_pool[idx % self.wasm_pool.len()].clone()
+        }
+
+        fn spec_sha(&self, idx: usize) -> String {
+            self.spec_pool[idx % self.spec_pool.len()].clone()
+        }
+
+        fn lower_and_step(&mut self, trace_name: &str, seed: u64, step: usize, cmd: Cmd) {
+            self.history.push(cmd.clone());
+            let prev_snapshot = self.model.clone();
+
+            // Lower abstract command into an owner-valid v1 LedgerEntry using pre-state metadata.
+            let (entry_v1, known_meta): (LedgerEntry, Option<(&str, usize, &str)>) = match &cmd {
+                Cmd::Init {
+                    slot,
+                    wasm_idx,
+                    spec_idx,
+                    fully_verified,
+                } => {
+                    assert!(self.model.is_none(), "init must be step 0");
+                    let wsha = self.wasm_sha(*wasm_idx);
+                    let ssha = self.spec_sha(*spec_idx);
+                    let gates = if *fully_verified {
+                        all_gates_pass()
+                    } else {
+                        GateMarks::pre_g4_pass()
+                    };
+                    let (a_sha, b_sha) = match slot {
+                        BankPos::A => (Some(wsha), None),
+                        BankPos::B => (None, Some(wsha)),
+                    };
+                    (
+                        LedgerEntry {
+                            v: 1,
+                            seq: 1,
+                            ts: TEST_TS.to_string(),
+                            pilot: TEST_PILOT,
+                            event: "init".to_string(),
+                            actor: Actor::Owner,
+                            r#gen: 1,
+                            active: *slot,
+                            a_sha,
+                            b_sha,
+                            cand_sha: None,
+                            spec_sha: ssha,
+                            attempt: 0,
+                            gates: Some(gates),
+                            seed: None,
+                            receipt: None,
+                            promoted_count: 0,
+                            hidden_commit: Some(det_sha("hidden-v0")),
+                            detail: "init".to_string(),
+                            prev: self.prev_tip.clone(),
+                        },
+                        Some(("a1b2c3d4", 4096, "src_init_sha")),
+                    )
+                }
+                other => {
+                    let m = self.model.as_ref().expect("model initialized");
+                    let cur_a = m.slot_a.as_ref().map(|b| b.wasm_sha.clone());
+                    let cur_b = m.slot_b.as_ref().map(|b| b.wasm_sha.clone());
+                    let next_seq = m.seq + 1;
+                    let base = |event: &str,
+                                actor: Actor,
+                                gen_val: u64,
+                                active: BankPos,
+                                a_sha: Option<String>,
+                                b_sha: Option<String>,
+                                cand_sha: Option<String>,
+                                spec_sha: String,
+                                gates: Option<GateMarks>,
+                                promoted_count: u64| LedgerEntry {
+                        v: 1,
+                        seq: next_seq,
+                        ts: TEST_TS.to_string(),
+                        pilot: TEST_PILOT,
+                        event: event.to_string(),
+                        actor,
+                        r#gen: gen_val,
+                        active,
+                        a_sha,
+                        b_sha,
+                        cand_sha,
+                        spec_sha,
+                        attempt: 0,
+                        gates,
+                        seed: None,
+                        receipt: None,
+                        promoted_count,
+                        hidden_commit: None,
+                        detail: event.to_string(),
+                        prev: self.prev_tip.clone(),
+                    };
+
+                    match other {
+                        Cmd::Stage { spec_idx } => (
+                            base(
+                                "stage",
+                                Actor::Host,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                None,
+                                self.spec_sha(*spec_idx),
+                                None,
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::HealReject {
+                            cand_idx,
+                            spec_idx,
+                            reached_g1,
+                        } => (
+                            base(
+                                "heal_reject",
+                                Actor::Host,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                cand_idx.map(|i| self.wasm_sha(i)),
+                                self.spec_sha(*spec_idx),
+                                Some(if *reached_g1 {
+                                    g1_fail_gates()
+                                } else {
+                                    g0_fail_gates()
+                                }),
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::Swap {
+                            wasm_idx,
+                            spec_idx,
+                            fully_verified,
+                        } => {
+                            let target = m.active_slot.other();
+                            let wsha = self.wasm_sha(*wasm_idx);
+                            let (a_sha, b_sha) = match target {
+                                BankPos::A => (Some(wsha), cur_b),
+                                BankPos::B => (cur_a, Some(wsha)),
+                            };
+                            (
+                                base(
+                                    "swap",
+                                    Actor::Owner,
+                                    m.generation + 1,
+                                    target,
+                                    a_sha,
+                                    b_sha,
+                                    None,
+                                    self.spec_sha(*spec_idx),
+                                    Some(if *fully_verified {
+                                        all_gates_pass()
+                                    } else {
+                                        GateMarks::pre_g4_pass()
+                                    }),
+                                    m.promoted_count,
+                                ),
+                                Some(("deadbeef", 4120, "src_swap_sha")),
+                            )
+                        }
+                        Cmd::FaultInject { wasm_idx, spec_idx } => {
+                            let target = m.active_slot.other();
+                            let wsha = self.wasm_sha(*wasm_idx);
+                            let (a_sha, b_sha) = match target {
+                                BankPos::A => (Some(wsha), cur_b),
+                                BankPos::B => (cur_a, Some(wsha)),
+                            };
+                            (
+                                base(
+                                    "fault_inject",
+                                    Actor::Owner,
+                                    m.generation + 1,
+                                    target,
+                                    a_sha,
+                                    b_sha,
+                                    None,
+                                    self.spec_sha(*spec_idx),
+                                    None,
+                                    m.promoted_count,
+                                ),
+                                Some(("feedface", 3900, "src_fault_sha")),
+                            )
+                        }
+                        Cmd::CanaryPass { spec_idx } => (
+                            base(
+                                "canary_pass",
+                                Actor::Host,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                None,
+                                self.spec_sha(*spec_idx),
+                                Some(all_gates_pass()),
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::CanaryFail {
+                            cand_override,
+                            spec_idx,
+                        } => (
+                            base(
+                                "canary_fail",
+                                Actor::Host,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                cand_override.map(|i| self.wasm_sha(i)),
+                                self.spec_sha(*spec_idx),
+                                None,
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::WitnessHit {
+                            cand_override,
+                            spec_idx,
+                            bump_promoted,
+                        } => (
+                            base(
+                                "witness_hit",
+                                Actor::Witness,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                cand_override.map(|i| self.wasm_sha(i)),
+                                self.spec_sha(*spec_idx),
+                                None,
+                                m.promoted_count + u64::from(*bump_promoted),
+                            ),
+                            None,
+                        ),
+                        Cmd::Rollback { spec_idx } => {
+                            let target = m.active_slot.other();
+                            assert!(
+                                m.slot(target).is_some(),
+                                "rollback command must only be generated when standby exists"
+                            );
+                            (
+                                base(
+                                    "rollback",
+                                    Actor::Witness,
+                                    m.generation + 1,
+                                    target,
+                                    cur_a,
+                                    cur_b,
+                                    None,
+                                    self.spec_sha(*spec_idx),
+                                    None,
+                                    m.promoted_count,
+                                ),
+                                None,
+                            )
+                        }
+                        Cmd::OracleDegrade { spec_idx } => (
+                            base(
+                                "oracle_degrade",
+                                Actor::Host,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                None,
+                                self.spec_sha(*spec_idx),
+                                None,
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::WitnessClean { spec_idx } => (
+                            base(
+                                "witness_clean",
+                                Actor::Witness,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                None,
+                                self.spec_sha(*spec_idx),
+                                None,
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::AttackReject { spec_idx } => (
+                            base(
+                                "attack_reject",
+                                Actor::Host,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                None,
+                                self.spec_sha(*spec_idx),
+                                None,
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::Repair { spec_idx } => (
+                            base(
+                                "repair",
+                                Actor::Host,
+                                m.generation,
+                                m.active_slot,
+                                cur_a,
+                                cur_b,
+                                None,
+                                self.spec_sha(*spec_idx),
+                                None,
+                                m.promoted_count,
+                            ),
+                            None,
+                        ),
+                        Cmd::Init { .. } => unreachable!(),
+                    }
+                }
+            };
+
+            let line_bytes = serde_json::to_vec(&entry_v1).expect("serialize v1 entry");
+            let line_tip = abi::sha256_hex(&line_bytes);
+            self.jsonl_v1.extend_from_slice(&line_bytes);
+            self.jsonl_v1.push(b'\n');
+            self.prev_tip = line_tip.clone();
+
+            // Lower identical entry into v2 format via existing production From<LedgerEntry>.
+            let entry_v2 = KeyLedgerEntry::from(entry_v1.clone());
+            let key = PilotKey::Builtin(TEST_PILOT);
+
+            // Drive BOTH production reducers.
+            let r1 = apply_entry_to_head(
+                &self.ctx,
+                TEST_PILOT,
+                &mut self.v1_head,
+                &entry_v1,
+                &line_tip,
+                known_meta,
+            );
+            let r2 = apply_key_entry_to_head(
+                &self.ctx,
+                &key,
+                &mut self.v2_head,
+                &entry_v2,
+                &line_tip,
+                known_meta,
+            );
+
+            assert!(
+                r1.is_ok() && r2.is_ok(),
+                "[{trace_name} seed={seed} step={step}] reducer rejected valid cmd={cmd:?}: v1={r1:?} v2={r2:?}\nprefix={:?}",
+                self.history
+            );
+
+            // Step the independent reference state model from abstract cmd semantics.
+            self.step_ref_model(&cmd);
+
+            // 1. Differential parity check: v1 projected into KeyHead MUST equal v2 byte-for-field.
+            let v1_proj = KeyHead::from(self.v1_head.clone().expect("v1 head present"));
+            let v2_cur = self.v2_head.clone().expect("v2 head present");
+            assert_eq!(
+                v1_proj, v2_cur,
+                "[{trace_name} seed={seed} step={step}] v1/v2 DIFFERENTIAL PARITY MISMATCH after cmd={cmd:?}\nprefix={:?}",
+                self.history
+            );
+            assert_eq!(
+                v1_proj.is_verified_ready(),
+                v2_cur.is_verified_ready(),
+                "[{trace_name} seed={seed} step={step}] v1/v2 readiness mismatch after cmd={cmd:?}\nprefix={:?}",
+                self.history
+            );
+
+            // 2. Independent reference oracle check against BOTH projections (using v1_proj & v2_cur).
+            let m = self.model.as_ref().expect("ref model present");
+            for (label, h) in [("v1", &v1_proj), ("v2", &v2_cur)] {
+                assert_eq!(
+                    h.active, m.active_slot,
+                    "[{trace_name} seed={seed} step={step}] {label} active slot mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    h.r#gen, m.generation,
+                    "[{trace_name} seed={seed} step={step}] {label} generation mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    h.ledger_seq, m.seq,
+                    "[{trace_name} seed={seed} step={step}] {label} seq mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    h.spec_sha, m.contract_version,
+                    "[{trace_name} seed={seed} step={step}] {label} contract version mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    h.status, m.status,
+                    "[{trace_name} seed={seed} step={step}] {label} status mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    h.attempts_used, m.attempts_used,
+                    "[{trace_name} seed={seed} step={step}] {label} attempts_used mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    h.promoted_count, m.promoted_count,
+                    "[{trace_name} seed={seed} step={step}] {label} promoted_count mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+
+                let got_tried: BTreeSet<String> = h.tried.iter().cloned().collect();
+                assert_eq!(
+                    got_tried.len(),
+                    h.tried.len(),
+                    "[{trace_name} seed={seed} step={step}] {label} duplicate entries in tried after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    got_tried, m.tried,
+                    "[{trace_name} seed={seed} step={step}] {label} tried set mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+
+                let got_quar: BTreeSet<(String, String)> = h
+                    .quarantine
+                    .iter()
+                    .map(|q| (q.wasm_sha.clone(), q.spec_sha.clone()))
+                    .collect();
+                assert_eq!(
+                    got_quar.len(),
+                    h.quarantine.len(),
+                    "[{trace_name} seed={seed} step={step}] {label} duplicate quarantine entry after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+                assert_eq!(
+                    got_quar, m.quarantine,
+                    "[{trace_name} seed={seed} step={step}] {label} quarantine set mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+
+                for pos in [BankPos::A, BankPos::B] {
+                    match (h.banks.get(pos), m.slot(pos)) {
+                        (Some(got_b), Some(exp_b)) => {
+                            assert_eq!(
+                                got_b.wasm_sha256, exp_b.wasm_sha,
+                                "[{trace_name} seed={seed} step={step}] {label} bank {pos:?} sha mismatch\nprefix={:?}",
+                                self.history
+                            );
+                            assert_eq!(
+                                got_b.verified, exp_b.verified,
+                                "[{trace_name} seed={seed} step={step}] {label} bank {pos:?} verified mismatch\nprefix={:?}",
+                                self.history
+                            );
+                            assert_eq!(
+                                got_b.gates.pre_g4_ok(),
+                                exp_b.pre_g4_ok,
+                                "[{trace_name} seed={seed} step={step}] {label} bank {pos:?} pre_g4_ok mismatch\nprefix={:?}",
+                                self.history
+                            );
+                            assert_eq!(
+                                got_b.gates.g4 == GateMark::Pass,
+                                exp_b.g4_pass,
+                                "[{trace_name} seed={seed} step={step}] {label} bank {pos:?} g4_pass mismatch\nprefix={:?}",
+                                self.history
+                            );
+                        }
+                        (None, None) => {}
+                        (got_b, exp_b) => panic!(
+                            "[{trace_name} seed={seed} step={step}] {label} bank {pos:?} presence mismatch: got={got_b:?} exp={exp_b:?}\nprefix={:?}",
+                            self.history
+                        ),
+                    }
+                }
+
+                // Independent readiness predicate check (not merely `status == Healthy`).
+                assert_eq!(
+                    h.is_verified_ready(),
+                    m.is_ready(),
+                    "[{trace_name} seed={seed} step={step}] {label} readiness mismatch vs oracle after {cmd:?}\nprefix={:?}",
+                    self.history
+                );
+
+                // Explicit selection-integrity & monotonicity checks against prior state.
+                if let Some(prev) = &prev_snapshot {
+                    if ledger::is_gen_bumping(&entry_v1.event) {
+                        assert_eq!(
+                            h.r#gen,
+                            prev.generation + 1,
+                            "[{trace_name} seed={seed} step={step}] {label} gen did not bump by +1 on {}",
+                            entry_v1.event
+                        );
+                    } else {
+                        assert_eq!(
+                            h.r#gen, prev.generation,
+                            "[{trace_name} seed={seed} step={step}] {label} non-active event {} mutated gen",
+                            entry_v1.event
+                        );
+                        assert_eq!(
+                            h.active, prev.active_slot,
+                            "[{trace_name} seed={seed} step={step}] {label} non-active event {} mutated active slot",
+                            entry_v1.event
+                        );
+                    }
+                }
+            }
+        }
+
+        fn step_ref_model(&mut self, cmd: &Cmd) {
+            match cmd {
+                Cmd::Init {
+                    slot,
+                    wasm_idx,
+                    spec_idx,
+                    fully_verified,
+                } => {
+                    let bank = RefBank {
+                        wasm_sha: self.wasm_sha(*wasm_idx),
+                        pre_g4_ok: true,
+                        g4_pass: *fully_verified,
+                        verified: *fully_verified,
+                    };
+                    let mut m = RefModel {
+                        active_slot: *slot,
+                        generation: 1,
+                        seq: 1,
+                        contract_version: self.spec_sha(*spec_idx),
+                        status: if *fully_verified {
+                            Status::Healthy
+                        } else {
+                            Status::Degraded
+                        },
+                        slot_a: None,
+                        slot_b: None,
+                        quarantine: BTreeSet::new(),
+                        attempts_used: 0,
+                        tried: BTreeSet::new(),
+                        promoted_count: 0,
+                    };
+                    m.set_slot(*slot, Some(bank));
+                    self.model = Some(m);
+                }
+                Cmd::Stage { spec_idx }
+                | Cmd::WitnessClean { spec_idx }
+                | Cmd::AttackReject { spec_idx }
+                | Cmd::Repair { spec_idx } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let m = self.model.as_mut().expect("model");
+                    if new_spec != m.contract_version {
+                        m.invalidate_all();
+                        if m.status == Status::Healthy {
+                            m.status = Status::Degraded;
+                        }
+                    }
+                    m.contract_version = new_spec;
+                    m.seq += 1;
+                }
+                Cmd::HealReject {
+                    cand_idx,
+                    spec_idx,
+                    reached_g1,
+                } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let cand_sha = cand_idx.map(|i| self.wasm_sha(i));
+                    let m = self.model.as_mut().expect("model");
+                    if new_spec != m.contract_version {
+                        m.invalidate_all();
+                        if m.status == Status::Healthy {
+                            m.status = Status::Degraded;
+                        }
+                    }
+                    if *reached_g1 {
+                        m.attempts_used += 1;
+                    }
+                    if let Some(sha) = cand_sha {
+                        m.tried.insert(sha);
+                    }
+                    m.contract_version = new_spec;
+                    m.seq += 1;
+                }
+                Cmd::Swap {
+                    wasm_idx,
+                    spec_idx,
+                    fully_verified,
+                } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let wsha = self.wasm_sha(*wasm_idx);
+                    let m = self.model.as_mut().expect("model");
+                    let target = m.active_slot.other();
+                    if new_spec != m.contract_version
+                        && let Some(standby) = m.slot_mut(target.other())
+                    {
+                        RefModel::invalidate_slot(standby);
+                    }
+                    m.set_slot(
+                        target,
+                        Some(RefBank {
+                            wasm_sha: wsha,
+                            pre_g4_ok: true,
+                            g4_pass: *fully_verified,
+                            verified: *fully_verified,
+                        }),
+                    );
+                    m.active_slot = target;
+                    m.generation += 1;
+                    m.seq += 1;
+                    m.status = if *fully_verified {
+                        Status::Healthy
+                    } else {
+                        Status::Degraded
+                    };
+                    m.contract_version = new_spec;
+                    m.attempts_used = 0;
+                    m.tried.clear();
+                }
+                Cmd::FaultInject { wasm_idx, spec_idx } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let wsha = self.wasm_sha(*wasm_idx);
+                    let m = self.model.as_mut().expect("model");
+                    let target = m.active_slot.other();
+                    if new_spec != m.contract_version
+                        && let Some(standby) = m.slot_mut(target.other())
+                    {
+                        RefModel::invalidate_slot(standby);
+                    }
+                    m.set_slot(
+                        target,
+                        Some(RefBank {
+                            wasm_sha: wsha,
+                            pre_g4_ok: false,
+                            g4_pass: false,
+                            verified: false,
+                        }),
+                    );
+                    m.active_slot = target;
+                    m.generation += 1;
+                    m.seq += 1;
+                    m.status = Status::Degraded;
+                    m.contract_version = new_spec;
+                    m.attempts_used = 0;
+                    m.tried.clear();
+                }
+                Cmd::CanaryPass { spec_idx } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let m = self.model.as_mut().expect("model");
+                    if new_spec != m.contract_version {
+                        m.invalidate_all();
+                    }
+                    let verified = if let Some(b) = m.slot_mut(m.active_slot) {
+                        b.g4_pass = true;
+                        b.verified = b.pre_g4_ok && b.g4_pass;
+                        b.verified
+                    } else {
+                        false
+                    };
+                    m.status = if verified {
+                        Status::Healthy
+                    } else {
+                        Status::Degraded
+                    };
+                    m.contract_version = new_spec;
+                    m.seq += 1;
+                }
+                Cmd::CanaryFail {
+                    cand_override,
+                    spec_idx,
+                } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let cand_sha = cand_override.map(|i| self.wasm_sha(i));
+                    let m = self.model.as_mut().expect("model");
+                    if new_spec != m.contract_version {
+                        m.invalidate_all();
+                    }
+                    let active_sha = m.slot(m.active_slot).map(|b| b.wasm_sha.clone());
+                    if let Some(b) = m.slot_mut(m.active_slot) {
+                        b.g4_pass = false;
+                        b.verified = false;
+                    }
+                    if let Some(failed) = cand_sha.or(active_sha) {
+                        m.quarantine.insert((failed, new_spec.clone()));
+                    }
+                    m.status = Status::Degraded;
+                    m.contract_version = new_spec;
+                    m.seq += 1;
+                }
+                Cmd::WitnessHit {
+                    cand_override,
+                    spec_idx,
+                    bump_promoted,
+                } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let cand_sha = cand_override.map(|i| self.wasm_sha(i));
+                    let m = self.model.as_mut().expect("model");
+                    let active_sha = m.slot(m.active_slot).map(|b| b.wasm_sha.clone());
+                    if new_spec != m.contract_version {
+                        m.invalidate_all();
+                    } else if let Some(b) = m.slot_mut(m.active_slot) {
+                        b.verified = false;
+                    }
+                    if let Some(failed) = cand_sha.or(active_sha) {
+                        m.quarantine.insert((failed, new_spec.clone()));
+                    }
+                    m.status = Status::DegradedNeedsHeal;
+                    m.contract_version = new_spec;
+                    m.promoted_count += u64::from(*bump_promoted);
+                    m.seq += 1;
+                }
+                Cmd::Rollback { spec_idx } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let m = self.model.as_mut().expect("model");
+                    if new_spec != m.contract_version {
+                        m.invalidate_all();
+                    }
+                    let target = m.active_slot.other();
+                    let target_verified = m.slot(target).expect("standby exists").verified;
+                    m.active_slot = target;
+                    m.generation += 1;
+                    m.seq += 1;
+                    m.status = if target_verified {
+                        Status::Healthy
+                    } else {
+                        Status::Degraded
+                    };
+                    m.contract_version = new_spec;
+                    m.attempts_used = 0;
+                    m.tried.clear();
+                }
+                Cmd::OracleDegrade { spec_idx } => {
+                    let new_spec = self.spec_sha(*spec_idx);
+                    let m = self.model.as_mut().expect("model");
+                    if new_spec != m.contract_version {
+                        m.invalidate_all();
+                    }
+                    if let Some(b) = m.slot_mut(m.active_slot) {
+                        b.verified = false;
+                        b.g4_pass = false;
+                    }
+                    m.status = Status::Degraded;
+                    m.contract_version = new_spec;
+                    m.seq += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v1_v2_reducer_mandatory_traces_and_oracle() {
+        // Trace 1: init -> stage -> heal_reject (pre-G1 skip + G1-reaching attempt).
+        {
+            let mut h = Harness::new();
+            let cmds = vec![
+                Cmd::Init {
+                    slot: BankPos::A,
+                    wasm_idx: 0,
+                    spec_idx: 0,
+                    fully_verified: true,
+                },
+                Cmd::Stage { spec_idx: 0 },
+                Cmd::HealReject {
+                    cand_idx: Some(1),
+                    spec_idx: 0,
+                    reached_g1: false,
+                },
+                Cmd::HealReject {
+                    cand_idx: Some(2),
+                    spec_idx: 0,
+                    reached_g1: true,
+                },
+            ];
+            for (step, c) in cmds.into_iter().enumerate() {
+                h.lower_and_step("mandatory-init-stage-reject", 0, step, c);
+            }
+            let head = h.v2_head.as_ref().unwrap();
+            assert_eq!(head.active, BankPos::A);
+            assert_eq!(head.r#gen, 1);
+            assert_eq!(head.attempts_used, 1);
+            assert_eq!(head.tried.len(), 2);
+            assert!(head.is_verified_ready());
+        }
+
+        // Trace 2: init -> swap -> canary_pass.
+        {
+            let mut h = Harness::new();
+            h.lower_and_step(
+                "mandatory-swap-canary",
+                0,
+                0,
+                Cmd::Init {
+                    slot: BankPos::A,
+                    wasm_idx: 0,
+                    spec_idx: 0,
+                    fully_verified: true,
+                },
+            );
+            h.lower_and_step(
+                "mandatory-swap-canary",
+                0,
+                1,
+                Cmd::Swap {
+                    wasm_idx: 1,
+                    spec_idx: 0,
+                    fully_verified: false,
+                },
+            );
+            assert!(!h.v2_head.as_ref().unwrap().is_verified_ready());
+            assert_eq!(h.v2_head.as_ref().unwrap().status, Status::Degraded);
+            h.lower_and_step(
+                "mandatory-swap-canary",
+                0,
+                2,
+                Cmd::CanaryPass { spec_idx: 0 },
+            );
+            let head = h.v2_head.as_ref().unwrap();
+            assert_eq!(head.active, BankPos::B);
+            assert_eq!(head.r#gen, 2);
+            assert_eq!(head.status, Status::Healthy);
+            assert!(head.is_verified_ready());
+        }
+
+        // Trace 3: two banks -> witness_hit changes contract -> rollback (standby must NOT be ready).
+        {
+            let mut h = Harness::new();
+            let cmds = vec![
+                Cmd::Init {
+                    slot: BankPos::A,
+                    wasm_idx: 0,
+                    spec_idx: 0,
+                    fully_verified: true,
+                },
+                Cmd::Swap {
+                    wasm_idx: 1,
+                    spec_idx: 0,
+                    fully_verified: true,
+                },
+                Cmd::WitnessHit {
+                    cand_override: None,
+                    spec_idx: 1,
+                    bump_promoted: true,
+                },
+                Cmd::Rollback { spec_idx: 1 },
+            ];
+            for (step, c) in cmds.into_iter().enumerate() {
+                h.lower_and_step("mandatory-witness-contract-rollback", 0, step, c);
+            }
+            let head = h.v2_head.as_ref().unwrap();
+            assert_eq!(head.active, BankPos::A);
+            assert_eq!(head.r#gen, 3);
+            assert_eq!(head.status, Status::Degraded);
+            assert!(!head.is_verified_ready());
+            assert!(head.is_quarantined(&h.wasm_sha(1), &h.spec_sha(1)));
+        }
+
+        // Trace 4: canary_fail -> quarantine -> rollback (gen strictly increments; healthy standby restored).
+        {
+            let mut h = Harness::new();
+            let cmds = vec![
+                Cmd::Init {
+                    slot: BankPos::A,
+                    wasm_idx: 0,
+                    spec_idx: 0,
+                    fully_verified: true,
+                },
+                Cmd::Swap {
+                    wasm_idx: 1,
+                    spec_idx: 0,
+                    fully_verified: false,
+                },
+                Cmd::CanaryFail {
+                    cand_override: None,
+                    spec_idx: 0,
+                },
+                Cmd::Rollback { spec_idx: 0 },
+            ];
+            for (step, c) in cmds.into_iter().enumerate() {
+                h.lower_and_step("mandatory-canary-fail-quarantine", 0, step, c);
+            }
+            let head = h.v2_head.as_ref().unwrap();
+            assert_eq!(head.active, BankPos::A);
+            assert_eq!(head.r#gen, 3);
+            assert_eq!(head.status, Status::Healthy);
+            assert!(head.is_verified_ready());
+            assert!(head.is_quarantined(&h.wasm_sha(1), &h.spec_sha(0)));
+        }
+
+        // Trace 5: repeated candidate attempt (tried deduplicates; attempts count G1-reaching only)
+        // + oracle_degrade (must NOT quarantine) + quarantined active readiness separation.
+        {
+            let mut h = Harness::new();
+            let cmds = vec![
+                Cmd::Init {
+                    slot: BankPos::A,
+                    wasm_idx: 0,
+                    spec_idx: 0,
+                    fully_verified: true,
+                },
+                Cmd::HealReject {
+                    cand_idx: Some(2),
+                    spec_idx: 0,
+                    reached_g1: true,
+                },
+                Cmd::HealReject {
+                    cand_idx: Some(2),
+                    spec_idx: 0,
+                    reached_g1: true,
+                },
+                Cmd::OracleDegrade { spec_idx: 0 },
+            ];
+            for (step, c) in cmds.into_iter().enumerate() {
+                h.lower_and_step("mandatory-repeated-attempt-oracle-degrade", 0, step, c);
+            }
+            let head = h.v2_head.as_ref().unwrap();
+            assert_eq!(head.attempts_used, 2);
+            assert_eq!(head.tried.len(), 1);
+            assert!(head.quarantine.is_empty());
+            assert_eq!(head.status, Status::Degraded);
+            assert!(!head.is_verified_ready());
+
+            // Quarantine wasm_idx 1 under spec_idx 0, then swap wasm_idx 1 back in as Healthy:
+            // `status == Healthy` alone MUST NOT pass readiness when active SHA is quarantined!
+            h.lower_and_step(
+                "mandatory-quarantine-readiness",
+                0,
+                4,
+                Cmd::Swap {
+                    wasm_idx: 1,
+                    spec_idx: 0,
+                    fully_verified: false,
+                },
+            );
+            h.lower_and_step(
+                "mandatory-quarantine-readiness",
+                0,
+                5,
+                Cmd::CanaryFail {
+                    cand_override: None,
+                    spec_idx: 0,
+                },
+            );
+            h.lower_and_step(
+                "mandatory-quarantine-readiness",
+                0,
+                6,
+                Cmd::Swap {
+                    wasm_idx: 1,
+                    spec_idx: 0,
+                    fully_verified: true,
+                },
+            );
+            let qhead = h.v2_head.as_ref().unwrap();
+            assert_eq!(qhead.status, Status::Healthy);
+            assert!(
+                !qhead.is_verified_ready(),
+                "quarantined active bank MUST fail is_verified_ready() even when status == Healthy"
+            );
+        }
+    }
+
+    #[test]
+    fn v1_v2_reducer_seeded_splitmix64_32x64_and_oracle() {
+        const SEEDS: u64 = 32;
+        const STEPS: usize = 64;
+        let mut hits: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let mut contract_changes_hit = 0usize;
+
+        for seed_idx in 0..SEEDS {
+            let seed = 0x51EC_BA00_0000_0001u64 ^ seed_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut rng = SplitMix64(seed);
+            let mut h = Harness::new();
+
+            let mut cur_spec_idx = (rng.next_u64() % 3) as usize;
+            let init_cmd = Cmd::Init {
+                slot: if (rng.next_u64() & 1) == 0 {
+                    BankPos::A
+                } else {
+                    BankPos::B
+                },
+                wasm_idx: (rng.next_u64() % 4) as usize,
+                spec_idx: cur_spec_idx,
+                fully_verified: (rng.next_u64() & 1) == 0,
+            };
+            *hits.entry(init_cmd.class_name()).or_insert(0) += 1;
+            h.lower_and_step("seeded-32x64", seed, 0, init_cmd);
+
+            for step in 1..STEPS {
+                let has_standby = h.model.as_ref().unwrap().has_standby();
+                let pick = rng.next_u64() % 13;
+                let wasm_idx = (rng.next_u64() % 4) as usize;
+                let cand_opt = if rng.next_u64().is_multiple_of(4) {
+                    None
+                } else {
+                    Some((rng.next_u64() % 4) as usize)
+                };
+                // Change contract version periodically (especially on witness_hit) so stale-gate
+                // invalidation across all arms is exercised.
+                let next_spec_idx = if rng.next_u64().is_multiple_of(9) {
+                    (cur_spec_idx + 1) % 3
+                } else {
+                    cur_spec_idx
+                };
+                let cmd = match pick {
+                    0 => Cmd::Stage {
+                        spec_idx: next_spec_idx,
+                    },
+                    1 => Cmd::HealReject {
+                        cand_idx: cand_opt,
+                        spec_idx: next_spec_idx,
+                        reached_g1: false,
+                    },
+                    2 => Cmd::HealReject {
+                        cand_idx: cand_opt,
+                        spec_idx: next_spec_idx,
+                        reached_g1: true,
+                    },
+                    3 => Cmd::Swap {
+                        wasm_idx,
+                        spec_idx: next_spec_idx,
+                        fully_verified: (rng.next_u64() & 1) == 0,
+                    },
+                    4 => Cmd::FaultInject {
+                        wasm_idx,
+                        spec_idx: next_spec_idx,
+                    },
+                    5 => Cmd::CanaryPass {
+                        spec_idx: next_spec_idx,
+                    },
+                    6 => Cmd::CanaryFail {
+                        cand_override: cand_opt,
+                        spec_idx: next_spec_idx,
+                    },
+                    7 => Cmd::WitnessHit {
+                        cand_override: cand_opt,
+                        spec_idx: if (rng.next_u64() & 1) == 0 {
+                            (cur_spec_idx + 1) % 3
+                        } else {
+                            cur_spec_idx
+                        },
+                        bump_promoted: (rng.next_u64() & 1) == 0,
+                    },
+                    8 if has_standby => Cmd::Rollback {
+                        spec_idx: next_spec_idx,
+                    },
+                    8 => Cmd::Swap {
+                        wasm_idx,
+                        spec_idx: next_spec_idx,
+                        fully_verified: false,
+                    },
+                    9 => Cmd::OracleDegrade {
+                        spec_idx: next_spec_idx,
+                    },
+                    10 => Cmd::WitnessClean {
+                        spec_idx: next_spec_idx,
+                    },
+                    11 => Cmd::AttackReject {
+                        spec_idx: next_spec_idx,
+                    },
+                    _ => Cmd::Repair {
+                        spec_idx: next_spec_idx,
+                    },
+                };
+                let prev_spec = h.model.as_ref().unwrap().contract_version.clone();
+                *hits.entry(cmd.class_name()).or_insert(0) += 1;
+                h.lower_and_step("seeded-32x64", seed, step, cmd);
+                let new_spec = &h.model.as_ref().unwrap().contract_version;
+                if new_spec != &prev_spec {
+                    contract_changes_hit += 1;
+                    cur_spec_idx = h
+                        .spec_pool
+                        .iter()
+                        .position(|s| s == new_spec)
+                        .expect("spec in pool");
+                }
+            }
+
+            // Confirm the serialized JSONL trace is accepted by BOTH v1 and v2 ledger verifiers.
+            let (v1_entries, v1_tip) = ledger::verify_bytes(&h.jsonl_v1)
+                .unwrap_or_else(|e| panic!("seed={seed}: v1 ledger verify failed: {e}"));
+            let (v2_entries, v2_tip) = ledger::verify_bytes_for_key(&h.jsonl_v1)
+                .unwrap_or_else(|e| panic!("seed={seed}: v2 ledger verify failed: {e}"));
+            assert_eq!(v1_entries.len(), STEPS);
+            assert_eq!(v2_entries.len(), STEPS);
+            assert_eq!(v1_tip, v2_tip);
+            assert_eq!(v1_tip, h.v2_head.as_ref().unwrap().ledger_tip);
+        }
+
+        // Inconclusive-run guard: every required event class MUST have been exercised.
+        let required_classes = [
+            "init",
+            "stage",
+            "heal_reject_pre_g1",
+            "heal_reject_g1",
+            "swap",
+            "fault_inject",
+            "canary_pass",
+            "canary_fail",
+            "witness_hit",
+            "rollback",
+            "oracle_degrade",
+            "witness_clean",
+            "attack_reject",
+            "repair",
+        ];
+        for cls in required_classes {
+            let count = hits.get(cls).copied().unwrap_or(0);
+            assert!(
+                count > 0,
+                "seeded run inconclusive: required event class '{cls}' was hit 0 times (hits={hits:?})"
+            );
+        }
+        assert!(
+            contract_changes_hit > 0,
+            "seeded run inconclusive: zero contract-version changes exercised"
+        );
+    }
+
+    #[test]
+    fn v1_v2_reducer_invalid_inputs_parity() {
+        let ctx = dummy_ctx();
+        let key = PilotKey::Builtin(TEST_PILOT);
+        let tip = det_sha("invalid-tip");
+        let spec_sha = det_sha("spec-0");
+        let sha_a = det_sha("bank-a");
+        let sha_wrong = det_sha("bank-wrong");
+
+        let make_entry =
+            |event: &str, active: BankPos, a_sha: Option<String>, b_sha: Option<String>| {
+                LedgerEntry {
+                    v: 1,
+                    seq: 2,
+                    ts: TEST_TS.to_string(),
+                    pilot: TEST_PILOT,
+                    event: event.to_string(),
+                    actor: Actor::Host,
+                    r#gen: 2,
+                    active,
+                    a_sha,
+                    b_sha,
+                    cand_sha: None,
+                    spec_sha: spec_sha.clone(),
+                    attempt: 0,
+                    gates: None,
+                    seed: None,
+                    receipt: None,
+                    promoted_count: 0,
+                    hidden_commit: None,
+                    detail: event.to_string(),
+                    prev: GENESIS_PREV.to_string(),
+                }
+            };
+
+        // 1. Pre-init transitions must fail in both v1 and v2 on disposable empty states.
+        for ev in [
+            "swap",
+            "fault_inject",
+            "rollback",
+            "heal_reject",
+            "canary_pass",
+            "canary_fail",
+            "witness_hit",
+            "oracle_degrade",
+            "stage",
+            "bogus_event",
+        ] {
+            let e1 = make_entry(ev, BankPos::A, Some(sha_a.clone()), None);
+            let e2 = KeyLedgerEntry::from(e1.clone());
+            let mut h1: Option<Head> = None;
+            let mut h2: Option<KeyHead> = None;
+            let r1 = apply_entry_to_head(
+                &ctx,
+                TEST_PILOT,
+                &mut h1,
+                &e1,
+                &tip,
+                Some(("11111111", 64, "s")),
+            );
+            let r2 = apply_key_entry_to_head(
+                &ctx,
+                &key,
+                &mut h2,
+                &e2,
+                &tip,
+                Some(("11111111", 64, "s")),
+            );
+            assert_eq!(r1.unwrap_err().code, ErrCode::ErrLedgerIntegrity);
+            assert_eq!(r2.unwrap_err().code, ErrCode::ErrLedgerIntegrity);
+        }
+
+        // 2. Init missing active bank SHA fails in both reducers.
+        {
+            let mut e1 = make_entry("init", BankPos::A, None, None);
+            e1.seq = 1;
+            e1.r#gen = 1;
+            let e2 = KeyLedgerEntry::from(e1.clone());
+            let mut h1: Option<Head> = None;
+            let mut h2: Option<KeyHead> = None;
+            assert_eq!(
+                apply_entry_to_head(
+                    &ctx,
+                    TEST_PILOT,
+                    &mut h1,
+                    &e1,
+                    &tip,
+                    Some(("11111111", 64, "s"))
+                )
+                .unwrap_err()
+                .code,
+                ErrCode::ErrLedgerIntegrity
+            );
+            assert_eq!(
+                apply_key_entry_to_head(
+                    &ctx,
+                    &key,
+                    &mut h2,
+                    &e2,
+                    &tip,
+                    Some(("11111111", 64, "s"))
+                )
+                .unwrap_err()
+                .code,
+                ErrCode::ErrLedgerIntegrity
+            );
+        }
+
+        // Establish a valid initialized head with only Bank A populated.
+        let mut base_h1: Option<Head> = None;
+        let mut base_h2: Option<KeyHead> = None;
+        let mut init_e1 = make_entry("init", BankPos::A, Some(sha_a.clone()), None);
+        init_e1.seq = 1;
+        init_e1.r#gen = 1;
+        let init_e2 = KeyLedgerEntry::from(init_e1.clone());
+        apply_entry_to_head(
+            &ctx,
+            TEST_PILOT,
+            &mut base_h1,
+            &init_e1,
+            &tip,
+            Some(("11111111", 64, "s")),
+        )
+        .unwrap();
+        apply_key_entry_to_head(
+            &ctx,
+            &key,
+            &mut base_h2,
+            &init_e2,
+            &tip,
+            Some(("11111111", 64, "s")),
+        )
+        .unwrap();
+
+        // 3. Disposable clones: rollback to missing Bank B, rollback with wrong SHA on Bank A,
+        //    swap missing target SHA, and unknown event name.
+        let invalid_post_init = vec![
+            make_entry(
+                "rollback",
+                BankPos::B,
+                Some(sha_a.clone()),
+                Some(sha_wrong.clone()),
+            ),
+            make_entry("rollback", BankPos::A, Some(sha_wrong), None),
+            make_entry("swap", BankPos::B, Some(sha_a), None),
+            make_entry("not_a_real_event", BankPos::A, None, None),
+        ];
+        for e1 in invalid_post_init {
+            let e2 = KeyLedgerEntry::from(e1.clone());
+            let mut h1 = base_h1.clone();
+            let mut h2 = base_h2.clone();
+            let r1 = apply_entry_to_head(
+                &ctx,
+                TEST_PILOT,
+                &mut h1,
+                &e1,
+                &tip,
+                Some(("22222222", 64, "s")),
+            );
+            let r2 = apply_key_entry_to_head(
+                &ctx,
+                &key,
+                &mut h2,
+                &e2,
+                &tip,
+                Some(("22222222", 64, "s")),
+            );
+            assert_eq!(r1.unwrap_err().code, ErrCode::ErrLedgerIntegrity);
+            assert_eq!(r2.unwrap_err().code, ErrCode::ErrLedgerIntegrity);
+        }
+    }
+}

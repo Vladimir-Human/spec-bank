@@ -26,6 +26,7 @@ exclude = [
     "*.pyc",
     ".github/*",
     "AGENTS.md",
+    "CLAUDE.md",
     "REVIEW.md",
 ]
 

@@ -130,7 +130,44 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build release workspace (specbank + specbank-ffi)
-        run: cargo build --workspace --release --locked
+        id: build_release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --workspace --release --locked
+          SOURCE_SHA="$(node --input-type=module -e "import { computeCodeHash } from './verify.mjs'; process.stdout.write(computeCodeHash().fullSha256);")"
+          python -X utf8 - "$SOURCE_SHA" <<'PY'
+          import hashlib, json, os, subprocess, sys
+          from pathlib import Path
+
+          source_sha = sys.argv[1].strip()
+          assert len(source_sha) == 64, f"bad source sha: {source_sha!r}"
+          repo = Path.cwd()
+          is_win = sys.platform == "win32"
+          exe_name = "specbank.exe" if is_win else "specbank"
+          lib_name = "specbank_ffi.dll" if is_win else ("libspecbank_ffi.dylib" if sys.platform == "darwin" else "libspecbank_ffi.so")
+          bin_sha = hashlib.sha256((repo / "target" / "release" / exe_name).read_bytes()).hexdigest()
+          ffi_sha = hashlib.sha256((repo / "target" / "release" / lib_name).read_bytes()).hexdigest()
+          rustc_vv = subprocess.check_output(["rustc", "-vV"], text=True)
+          host_target = next(
+              (line.split(":", 1)[1].strip() for line in rustc_vv.splitlines() if line.startswith("host:")),
+              "unknown",
+          )
+          prov_path = Path(os.environ["RUNNER_TEMP"]) / "specbank-build-provenance.json"
+          prov = {
+              "schema": "specbank.build-provenance.v1",
+              "sourceSha256": source_sha,
+              "target": host_target,
+              "profile": "release",
+              "binarySha256": bin_sha,
+              "ffiBinarySha256": ffi_sha,
+          }
+          prov_path.write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"ffi_sha256={ffi_sha}\n")
+              out.write(f"provenance_path={prov_path.as_posix()}\n")
+          print(f"BUILD_PROVENANCE target={host_target} cli={bin_sha[:12]} ffi={ffi_sha[:12]} src={source_sha[:12]}")
+          PY
 
       - name: Run Rust workspace tests (release, zero ignored)
         shell: bash
@@ -184,10 +221,13 @@ jobs:
           python -X utf8 tests/integrations_test.py
 
       - name: Run GRACE traceability, V8 WASM parity, 3-impl golden, and specbank verify (--ci, read-only)
+        env:
+          EXPECTED_FFI_SHA256: ${{ steps.build_release.outputs.ffi_sha256 }}
+          FFI_PROVENANCE_PATH: ${{ steps.build_release.outputs.provenance_path }}
         shell: bash
         run: |
           set -euo pipefail
-          node verify.mjs --ci
+          node verify.mjs --ci --expected-ffi-sha256 "$EXPECTED_FFI_SHA256" --ffi-provenance "$FFI_PROVENANCE_PATH"
           if [ -n "$(git status --porcelain -- .grace/evidence)" ]; then
             echo "ERROR: verify.mjs --ci mutated .grace/evidence/" >&2
             git status --short -- .grace/evidence >&2
@@ -195,17 +235,21 @@ jobs:
           fi
 
       - name: Installed-archive smoke test (real archive pack + extract, spaced path, verify --quick, zero-compiler SDKs)
+        env:
+          EXPECTED_FFI_SHA256: ${{ steps.build_release.outputs.ffi_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
           python -X utf8 - <<'PY'
-          import json, os, shutil, subprocess, sys, tarfile, tempfile, zipfile
+          import hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile, zipfile
           from pathlib import Path
 
           repo = Path.cwd()
           is_win = sys.platform == "win32"
           exe_name = "specbank.exe" if is_win else "specbank"
           lib_name = "specbank_ffi.dll" if is_win else ("libspecbank_ffi.dylib" if sys.platform == "darwin" else "libspecbank_ffi.so")
+          actual_ffi_sha = hashlib.sha256((repo / "target" / "release" / lib_name).read_bytes()).hexdigest()
+          assert actual_ffi_sha == os.environ["EXPECTED_FFI_SHA256"], (actual_ffi_sha, os.environ["EXPECTED_FFI_SHA256"])
           root_name = "specbank-v0.2.1-smoke"
 
           with tempfile.TemporaryDirectory(prefix="sb archive smoke ") as td:

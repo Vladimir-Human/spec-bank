@@ -26,6 +26,7 @@
     <test file="tests/core.rs" title="r_sec_cc_timeout_kills" requirements="R-SEC-CC.timeout" />
     <test file="tests/core.rs" title="r_sec_g0_no_deserialize_store_limits_and_features_direct" requirements="R-SEC-G0.no-deserialize, R-SEC-G0.store-limits, R-SEC-G0.features-shared, R-PURE.size-limits, R-PURE.data-above-sp" />
     <test file="tests/core.rs" title="r_sec_cc_builtin_file_double_bracket_and_modern_sk_redaction" requirements="R-SEC-CC.lint-asm-incbin, R-SEC-CC.lint-file-macros, R-SEC-CC.stderr-redacted, R-SEC-ROLES.scrub-fail-closed" />
+    <test file="src/lib.rs" title="audit::cycle_tests::has_cycle_exhaustive_up_to_3_nodes" requirements="R-PURE.no-recursion" />
   </entry>
 
   <entry id="V-M-BANK" module="M-FSX,M-LEDGER,M-BANK,M-WITNESS" file="src/fsx.rs,src/ledger.rs,src/bank.rs,src/witness.rs">
@@ -38,6 +39,9 @@
     <test file="tests/bank.rs" title="witness_hit_promotes_one_redacts_receipt_quarantines_and_rolls_back" requirements="R-SEC-ROLES.witness-summary-only, R-GOLDEN.promoted-permanent, R-WITNESS.promote-one, R-WITNESS.rollback-on-hit" />
     <test file="tests/bank.rs" title="witness_hit_without_valid_standby_sets_degraded_needs_heal_and_exits_3" requirements="R-WITNESS.both-fail-degraded" />
     <test file="tests/bank.rs" title="witness_both_banks_faulty_refuses_rollback_sets_degraded_needs_heal_exit_3" requirements="R-WITNESS.both-fail-degraded" />
+    <test file="src/lib.rs" title="bank::state_model_tests::v1_v2_reducer_mandatory_traces_and_oracle" requirements="R-GEN.monotonic, R-GEN.never-reused, R-GATES.active-untouched, R-SEC-ROLES.attempts-3, R-SEC-ROLES.cycle-quarantine, R-CANARY.auto-rollback, R-CANARY.oracle-error, R-WITNESS.rollback-on-hit" />
+    <test file="src/lib.rs" title="bank::state_model_tests::v1_v2_reducer_seeded_splitmix64_32x64_and_oracle" requirements="R-GEN.monotonic, R-GEN.never-reused, R-GATES.active-untouched, R-SEC-ROLES.attempts-3, R-SEC-ROLES.cycle-quarantine, R-CANARY.auto-rollback, R-CANARY.oracle-error, R-WITNESS.rollback-on-hit" />
+    <test file="src/lib.rs" title="bank::state_model_tests::v1_v2_reducer_invalid_inputs_parity" requirements="R-SEC-LEDGER.gen-strict, R-FAILCLOSED.chain-break" />
   </entry>
 
   <entry id="V-M-GATES" module="M-SCHEMA,M-ORACLE,M-DOCTOR" file="src/schema.rs,src/oracle.rs,src/doctor.rs">
@@ -111,6 +115,7 @@
     <test file="tests/cli.rs" title="cli_as06_as12_verify_build_provenance_and_scratch_state_guards" requirements="R-EVIDENCE.code-hash-bound, R-FAILCLOSED.exit3" />
     <test file="tests/cli.rs" title="cli_as06_verify_installed_archive_bundle_source_tree_present_false" requirements="R-EVIDENCE.code-hash-bound, R-FAILCLOSED.exit3" />
     <test file="tests/cli.rs" title="cli_as03_heal_returns_lock_pinned_head_matching_receipt" requirements="R-SEC-ROLES.owner-only-promotes" />
+    <test file="tests/cli.rs" title="cli_ffi_binary_provenance_guards" requirements="R-EVIDENCE.code-hash-bound" />
   </entry>
 
   <entry id="V-M-SDK" module="M-RUNTIME,M-FFI,M-SERVE,M-SDK-PY,M-SDK-NODE" file="src/runtime.rs,crates/specbank-ffi/src/lib.rs,src/serve.rs,sdk/python/specbank/__init__.py,sdk/node/specbank.mjs">
@@ -135,6 +140,8 @@
     <test file="tests/sdk_node.mjs" title="testReadOnlyStateInvariant" requirements="R-SDK.read-only-runtime, R-SDK.node-ipc-parity" />
     <test file="tests/sdk_node.mjs" title="testLiveReloadDegradedAndTamper" requirements="R-SDK.live-reload-monotonic, R-SDK.node-ipc-parity" />
     <test file="tests/sdk_node.mjs" title="testStdinEofAndProtocolErrors" requirements="R-SDK.node-ipc-parity" />
+    <test file="src/lib.rs" title="runtime::sbq1_tests::parse_sbq1_roundtrip_and_malformed_rejection" requirements="R-SDK.one-snapshot-batch" />
+    <test file="crates/specbank-ffi/src/lib.rs" title="overlap_tests::ffi_overlap_matches_finite_set_oracle" requirements="R-SDK.cabi-soundness" />
   </entry>
 
   <entry id="V-M-CUSTOM" module="M-CUSTOM,M-BANK,M-FSX,M-PILOT,M-WITNESS" file="src/custom.rs,src/bank.rs,src/fsx.rs,src/pilot.rs,src/witness.rs">

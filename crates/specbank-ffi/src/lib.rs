@@ -25,7 +25,7 @@
 // sb_last_error                sanitized <= 512 B thread-local last error + ErrCode index
 // END_MODULE_MAP
 
-#![allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
+#![allow(clippy::too_many_arguments)]
 
 #[cfg(panic = "abort")]
 compile_error!("specbank-ffi requires panic = unwind");
@@ -226,6 +226,12 @@ fn lookup_handle(h: SbHandle) -> Result<Arc<SlotRuntime>, i32> {
 // START_BLOCK_POINTER_VALIDATION
 /// Safely converts raw `(ptr, len)` into `&[u8]`.
 /// Short-circuits `len == 0` -> `&[]` BEFORE ever calling `from_raw_parts`.
+///
+/// # Safety
+/// - When `len > 0`, `ptr` must be non-null and point to a valid, initialized, readable allocation
+///   of at least `len` bytes that remains live and immutable for the lifetime `'a`.
+/// - Null, limit, and address-overflow checks here do not establish caller pointer liveness,
+///   allocation bounds, or cross-thread synchronization.
 unsafe fn read_input_slice<'a>(
     ptr: *const u8,
     len: usize,
@@ -319,7 +325,7 @@ fn check_out_buf(ptr: *mut u8, cap: u32, label: &str) -> Result<Option<(usize, u
 }
 
 fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 fn ensure_disjoint_ranges(ranges: &[Option<(usize, usize)>]) -> Result<(), i32> {
@@ -359,6 +365,13 @@ pub extern "C" fn sb_embed_abi_version() -> u32 {
     SB_EMBED_ABI_VERSION
 }
 
+/// Opens a read-only `SlotRuntime` handle for caller-owned UTF-8 path slices.
+///
+/// # Safety
+/// - Each input `(ptr, len)` with `len > 0` (`root`, `state`, `pilots_dir`) must point to a valid,
+///   initialized, readable memory range of at least `len` bytes that remains unchanged for the
+///   duration of this call.
+/// - Zero-length optional slices (`state_len == 0` or `pilots_dir_len == 0`) may pass a null pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_open(
     root: *const u8,
@@ -467,6 +480,17 @@ pub unsafe extern "C" fn sb_open(
     }
 }
 
+/// Evaluates a single input in F-mode into caller-owned output buffers.
+///
+/// # Safety
+/// - `(pilot, pilot_len)` and `(in_ptr, in_len)` (when `len > 0`) must point to valid, initialized,
+///   readable allocations of at least their stated byte lengths for the duration of this call.
+/// - `written_out` and `meta_out` must be valid, properly aligned, writable pointers; `(out_buf,
+///   out_cap)` (when `out_cap > 0`) must point to a valid writable allocation of at least `out_cap`
+///   bytes (zero-capacity size probes may pass null `out_buf` with `out_cap == 0`).
+/// - All writable output ranges must be disjoint from one another and must not be concurrently
+///   read or written by another thread during this call. Runtime null, alignment, overflow, and
+///   overlap checks cannot verify caller pointer liveness, allocation size, or thread safety.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_eval(
     h: SbHandle,
@@ -558,6 +582,16 @@ pub unsafe extern "C" fn sb_eval(
     })
 }
 
+/// Evaluates an `SBQ1` batch pinned to a single snapshot, writing an `SBR1` frame into `batch_out`.
+///
+/// # Safety
+/// - `(pilot, pilot_len)` and `(batch_in, batch_in_len)` (when `len > 0`) must point to valid,
+///   initialized, readable allocations of at least their stated lengths for the duration of this call.
+/// - `written_out` must be a valid, properly aligned, writable pointer, and `(batch_out,
+///   batch_out_cap)` (when `batch_out_cap > 0`) must point to a valid writable allocation of at
+///   least `batch_out_cap` bytes.
+/// - Writable outputs must not overlap each other or be concurrently accessed by another thread
+///   during this call; runtime checks cannot establish caller pointer liveness or allocation bounds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_eval_batch(
     h: SbHandle,
@@ -635,6 +669,14 @@ pub unsafe extern "C" fn sb_eval_batch(
     })
 }
 
+/// Reloads a pilot's read-only snapshot (fast-path when `force == 0`, full disk/contract check
+/// when `force == 1`) and writes snapshot metadata into caller-owned out pointers.
+///
+/// # Safety
+/// - `(pilot, pilot_len)` (when `pilot_len > 0`) must point to a valid, initialized, readable
+///   allocation of at least `pilot_len` bytes for the duration of this call.
+/// - `new_gen_out`, `new_seq_out`, `bank_pos_out`, and `verified_out` must be valid, properly
+///   aligned, mutually non-overlapping writable pointers not concurrently accessed by other threads.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_reload(
     h: SbHandle,
@@ -710,6 +752,14 @@ pub unsafe extern "C" fn sb_reload(
     })
 }
 
+/// Writes a read-only JSON status snapshot for `pilot` into caller-owned `out_buf`.
+///
+/// # Safety
+/// - `(pilot, pilot_len)` (when `pilot_len > 0`) must point to a valid, initialized, readable
+///   allocation of at least `pilot_len` bytes for the duration of this call.
+/// - `written_out` must be a valid, properly aligned, writable pointer, and `(out_buf, out_cap)`
+///   (when `out_cap > 0`) must point to a valid writable allocation of at least `out_cap` bytes
+///   disjoint from `written_out` and not concurrently accessed by other threads.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_status_json(
     h: SbHandle,
@@ -777,6 +827,13 @@ pub unsafe extern "C" fn sb_status_json(
     })
 }
 
+/// Reads the current thread's sanitized last error message (<= 512 B) and `ErrCode` index.
+///
+/// # Safety
+/// - `written_out` and `err_code_out` must be valid, properly aligned, writable pointers, and
+///   `(buf, cap)` (when `cap > 0`) must point to a valid writable allocation of at least `cap` bytes.
+/// - All writable output ranges must be mutually disjoint and not concurrently accessed by other
+///   threads for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_last_error(
     buf: *mut u8,
@@ -842,6 +899,12 @@ pub unsafe extern "C" fn sb_last_error(
     }
 }
 
+/// Closes an open `SbHandle` and drops its registry reference.
+///
+/// # Safety
+/// - `h` should be a handle returned by `sb_open` (0 or unknown/already-closed handles are safely
+///   rejected with `SB_RC_INVALID_HANDLE`). Callers must synchronize concurrent use of `h` if they
+///   require in-flight operations not to observe handle closure.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_close(h: SbHandle) -> i32 {
     guard_rc(|| {
@@ -868,3 +931,116 @@ pub unsafe extern "C" fn sb_close(h: SbHandle) -> i32 {
     })
 }
 // END_BLOCK_FFI_EXPORTS
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::{SB_RC_BAD_ARG, check_out_buf, ensure_disjoint_ranges, ranges_overlap};
+    use std::collections::BTreeSet;
+
+    fn set_intersects(a: (usize, usize), b: (usize, usize)) -> bool {
+        let sa: BTreeSet<usize> = (a.0..a.1).collect();
+        let sb: BTreeSet<usize> = (b.0..b.1).collect();
+        !sa.is_disjoint(&sb)
+    }
+
+    #[test]
+    fn ffi_overlap_matches_finite_set_oracle() {
+        // Exhaustive check over all half-open intervals [lo, hi) within 0..=12 (including
+        // degenerate zero-sized intervals [k, k), adjacent intervals [a, b) & [b, c),
+        // containment, partial overlap, and identical intervals).
+        const MAX_COORD: usize = 12;
+        let mut intervals = Vec::new();
+        for lo in 0..=MAX_COORD {
+            for hi in lo..=MAX_COORD {
+                intervals.push((lo, hi));
+            }
+        }
+        assert_eq!(intervals.len(), 91);
+
+        let mut pairs_checked = 0usize;
+        let mut adjacent_checked = 0usize;
+        let mut empty_checked = 0usize;
+        for &a in &intervals {
+            for &b in &intervals {
+                let oracle = set_intersects(a, b);
+                let got = ranges_overlap(a, b);
+                assert_eq!(
+                    got, oracle,
+                    "ranges_overlap({a:?}, {b:?})={got} != finite-set oracle {oracle}"
+                );
+                pairs_checked += 1;
+                if a.0 < a.1 && b.0 < b.1 && (a.1 == b.0 || b.1 == a.0) {
+                    assert!(!got, "adjacent intervals {a:?} and {b:?} must not overlap");
+                    adjacent_checked += 1;
+                }
+                if a.0 == a.1 || b.0 == b.1 {
+                    assert!(!got, "empty interval in ({a:?}, {b:?}) must not overlap");
+                    empty_checked += 1;
+                }
+            }
+        }
+        assert_eq!(pairs_checked, 91 * 91);
+        assert!(adjacent_checked > 0);
+        assert!(empty_checked > 0);
+
+        // Zero-sized output probe returns None (absent range) for both null and non-null pointers.
+        assert_eq!(check_out_buf(std::ptr::null_mut(), 0, "probe"), Ok(None));
+        let mut dummy_byte = 0u8;
+        assert_eq!(
+            check_out_buf(&mut dummy_byte as *mut u8, 0, "probe"),
+            Ok(None)
+        );
+
+        // Pairwise disjointness check over tuples including absent (None) zero-sized ranges.
+        let sample: [Option<(usize, usize)>; 7] = [
+            None,
+            Some((0, 2)),
+            Some((2, 4)),
+            Some((1, 3)),
+            Some((4, 8)),
+            Some((5, 6)),
+            Some((8, 8)),
+        ];
+        for &r0 in &sample {
+            for &r1 in &sample {
+                for &r2 in &sample {
+                    let tuple = [r0, r1, r2];
+                    let mut oracle_overlap = false;
+                    for i in 0..tuple.len() {
+                        let Some(a) = tuple[i] else { continue };
+                        for &b_opt in tuple.iter().skip(i + 1) {
+                            let Some(b) = b_opt else { continue };
+                            if set_intersects(a, b) {
+                                oracle_overlap = true;
+                            }
+                        }
+                    }
+                    let got = ensure_disjoint_ranges(&tuple);
+                    if oracle_overlap {
+                        assert_eq!(
+                            got,
+                            Err(SB_RC_BAD_ARG),
+                            "expected SB_RC_BAD_ARG for overlapping tuple {tuple:?}"
+                        );
+                    } else {
+                        assert_eq!(got, Ok(()), "expected Ok(()) for disjoint tuple {tuple:?}");
+                    }
+                }
+            }
+        }
+
+        // High-address arithmetic boundaries without forging or dereferencing pointers.
+        assert!(!ranges_overlap(
+            (usize::MAX - 2, usize::MAX - 1),
+            (usize::MAX - 1, usize::MAX)
+        ));
+        assert!(ranges_overlap(
+            (usize::MAX - 2, usize::MAX),
+            (usize::MAX - 1, usize::MAX)
+        ));
+        assert!(!ranges_overlap(
+            (usize::MAX, usize::MAX),
+            (usize::MAX - 1, usize::MAX)
+        ));
+    }
+}
