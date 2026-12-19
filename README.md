@@ -1,6 +1,6 @@
 # spec-bank
 
-**English** · [Русский](README.ru.md) · [Architecture](docs/architecture.md) · [Threat Model](docs/threat-model.md) · [Benchmarks](docs/benchmarks.md)
+**English** · [Русский](README.ru.md) · [Architecture](docs/architecture.md) · [Threat Model](docs/threat-model.md) · [Benchmarks](docs/benchmarks.md) · [Notes on X](https://x.com/Vladimir_Human)
 
 Accepting an LLM-generated, contributor-submitted, or hot-patched parser into a running service is risky even when it compiles cleanly: it can misread a decimal separator, leak state across calls, or try to grow memory. SpecBank applies the embedded dual-bank A/B firmware pattern to user-space parsers. It compiles freestanding C99 to fixed-memory WebAssembly under Wasmtime, runs static, golden, repeatability, and differential gates (G0–G3) before swapping the active bank atomically, and runs a post-swap smoke canary (G4) with automatic rollback. Rollback returns to the prior bank without recompiling it.
 
